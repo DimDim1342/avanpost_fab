@@ -1,0 +1,6 @@
+{
+  "name": "АВАНПОСТ — ССО «Авангард»",
+  "description": "Пресс-студия ССО «Авангард» ПГУАС: шаблоны и карусели ВК, ИИ-редакция, задачи, календарь и материалы отряда.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

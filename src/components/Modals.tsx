@@ -1,0 +1,804 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Bell,
+  BellOff,
+  Check,
+  Cloud,
+  Copy,
+  ExternalLink,
+  ImagePlus,
+  Lock,
+  LogOut,
+  Megaphone,
+  QrCode,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  UploadCloud,
+  X,
+} from 'lucide-react';
+import {
+  AVATAR_EMOJIS,
+  GOOGLE_APPS_SCRIPT_FULL_TEMPLATE,
+} from '../data/avanpostData';
+import { compressAvatarFile, hashPin } from '../lib/crypto';
+import { PWAInstallCard } from '../hooks/usePWA';
+import {
+  AppSettings,
+  RosterMember,
+  SquadAnnouncement,
+  SyncQueueItem,
+  UserProfile,
+} from '../types';
+
+export function ProfileModal({
+  profile,
+  roster,
+  syncingCloud,
+  onSaveProfile,
+  onOpenTransferQr,
+  onSyncNow,
+  onClose,
+  onShowToast,
+}: {
+  profile: UserProfile;
+  roster: RosterMember[];
+  syncingCloud: boolean;
+  onSaveProfile: (next: UserProfile) => void;
+  onOpenTransferQr: () => void;
+  onSyncNow: () => void;
+  onClose: () => void;
+  onShowToast: (msg: string) => void;
+}) {
+  const [nickname, setNickname] = useState(profile.nickname);
+  const [avatarEmoji, setAvatarEmoji] = useState(profile.avatarEmoji || '⚡');
+  const [avatarPhoto, setAvatarPhoto] = useState(profile.avatarPhotoDataUrl || '');
+  const [vkUrl, setVkUrl] = useState(profile.vkUrl || '');
+  const [phone, setPhone] = useState(profile.phone || '');
+  const [newPin, setNewPin] = useState('');
+  const photoRef = useRef<HTMLInputElement | null>(null);
+
+  const takenEmojiOwners = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const member of roster) {
+      if (member.profileId === profile.profileId) continue;
+      if (
+        !member.profileId &&
+        profile.nickname &&
+        member.nickname.toLowerCase() === profile.nickname.toLowerCase()
+      ) {
+        continue;
+      }
+      if (member.avatarEmoji) {
+        map.set(member.avatarEmoji, member.nickname);
+      }
+    }
+    return map;
+  }, [roster, profile.profileId, profile.nickname]);
+
+  const takenNicknameOwner = useMemo(() => {
+    const clean = nickname.trim().toLowerCase();
+    if (!clean) return null;
+    return (
+      roster.find(
+        (m) =>
+          m.profileId !== profile.profileId &&
+          m.nickname.trim().toLowerCase() === clean
+      ) || null
+    );
+  }, [roster, nickname, profile.profileId]);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (nickname.trim().length < 2) {
+      onShowToast('Позывной должен содержать минимум 2 символа');
+      return;
+    }
+    if (takenNicknameOwner) {
+      onShowToast(`Позывной «${takenNicknameOwner.nickname}» уже занят другим бойцом`);
+      return;
+    }
+    const ownerOfChosen = takenEmojiOwners.get(avatarEmoji);
+    if (ownerOfChosen) {
+      onShowToast(`Эмодзи ${avatarEmoji} уже занят бойцом «${ownerOfChosen}»`);
+      return;
+    }
+    let nextPinHash = profile.pinHash;
+    if (newPin.trim()) {
+      if (!/^\d{4}$/.test(newPin.trim())) {
+        onShowToast('PIN-код должен состоять ровно из 4 цифр');
+        return;
+      }
+      nextPinHash = await hashPin(newPin.trim());
+    }
+    onSaveProfile({
+      ...profile,
+      nickname: nickname.trim(),
+      avatarEmoji,
+      avatarPhotoDataUrl: avatarPhoto,
+      vkUrl: vkUrl.trim(),
+      phone: phone.trim(),
+      pinHash: nextPinHash,
+      updatedAt: Date.now(),
+    });
+    onShowToast('Профиль обновлён');
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <form
+        onSubmit={handleSave}
+        className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-4"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-base font-extrabold text-white">Мой профиль в Штабе</h3>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onSyncNow}
+              disabled={syncingCloud}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-[11px] font-bold text-[#0BFF11] disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingCloud ? 'animate-spin' : ''}`} />
+              <span>Обновить</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg bg-[#151D22] text-[#A7B5BC]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3">
+          {avatarPhoto ? (
+            <img
+              src={avatarPhoto}
+              alt="Аватар"
+              className="w-14 h-14 rounded-2xl object-cover border border-[#0BFF11]"
+            />
+          ) : (
+            <div className="w-14 h-14 rounded-2xl bg-[#151D22] border border-[#232F36] flex items-center justify-center text-2xl">
+              {avatarEmoji}
+            </div>
+          )}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => photoRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#151D22] border border-[#232F36] px-2.5 py-1.5 text-xs font-bold text-[#0BFF11]"
+              >
+                <ImagePlus className="w-3.5 h-3.5" />
+                <span>Загрузить фото</span>
+              </button>
+              {avatarPhoto && (
+                <button
+                  type="button"
+                  onClick={() => setAvatarPhoto('')}
+                  className="rounded-lg bg-[#151D22] border border-[#232F36] px-2.5 py-1.5 text-xs font-bold text-[#FF009D]"
+                >
+                  Сбросить
+                </button>
+              )}
+            </div>
+            <p className="text-[10px] text-[#A7B5BC]">
+              Фото сжимается до 96×96 для быстрого списка Штаба
+            </p>
+          </div>
+          <input
+            ref={photoRef}
+            type="file"
+            accept="image/*"
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              try {
+                const compressed = await compressAvatarFile(file);
+                setAvatarPhoto(compressed);
+              } catch {
+                onShowToast('Не удалось обработать фото');
+              }
+              e.target.value = '';
+            }}
+            className="hidden"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-[#A7B5BC]">Уникальный эмодзи отряда</span>
+            <span className="text-[10px] text-[#A7B5BC]">Занятые 🔒 недоступны</span>
+          </div>
+          <div className="grid grid-cols-8 gap-1.5 max-h-36 overflow-y-auto p-1 rounded-xl border border-[#232F36] bg-[#070B0D]">
+            {AVATAR_EMOJIS.map((em) => {
+              const owner = takenEmojiOwners.get(em);
+              const isSelected = avatarEmoji === em;
+              return (
+                <button
+                  key={em}
+                  type="button"
+                  disabled={Boolean(owner)}
+                  onClick={() => setAvatarEmoji(em)}
+                  title={owner ? `Занят: ${owner}` : `Выбрать ${em}`}
+                  className={`relative h-9 rounded-lg border text-base flex items-center justify-center transition ${
+                    owner
+                      ? 'border-[#232F36] bg-[#0E1417] opacity-35 cursor-not-allowed'
+                      : isSelected
+                      ? 'border-[#0BFF11] bg-[#151D22]'
+                      : 'border-[#232F36] bg-[#0E1417] hover:border-[#A7B5BC]'
+                  }`}
+                >
+                  <span>{em}</span>
+                  {owner && (
+                    <Lock className="w-2.5 h-2.5 text-[#FF009D] absolute bottom-0.5 right-0.5" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-bold text-[#A7B5BC] mb-1">Позывной / Имя *</label>
+          <input
+            type="text"
+            value={nickname}
+            onChange={(e) => setNickname(e.target.value)}
+            className={`w-full rounded-xl border bg-[#151D22] px-3 py-2 text-sm text-white outline-none ${
+              takenNicknameOwner ? 'border-[#FF009D]' : 'border-[#232F36]'
+            }`}
+          />
+          {takenNicknameOwner && (
+            <p className="text-[11px] font-semibold text-[#FF009D] mt-1">
+              Этот позывной уже закреплён за бойцом ({takenNicknameOwner.avatarEmoji} {takenNicknameOwner.nickname}).
+            </p>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-bold text-[#A7B5BC] mb-1">Ссылка ВК</label>
+            <input
+              type="url"
+              value={vkUrl}
+              onChange={(e) => setVkUrl(e.target.value)}
+              placeholder="https://vk.ru/..."
+              className="w-full rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-[#A7B5BC] mb-1">
+              Телефон (шифруется в облаке)
+            </label>
+            <input
+              type="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="+7 999 ..."
+              className="w-full rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-sm text-white"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-bold text-[#A7B5BC] mb-1">
+            Сменить 4-значный PIN для QR-переноса (оставьте пустым, чтобы не менять)
+          </label>
+          <input
+            type="password"
+            inputMode="numeric"
+            maxLength={4}
+            value={newPin}
+            onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
+            placeholder="••••"
+            className="w-full rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 font-mono text-sm text-white"
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenTransferQr();
+            }}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#232F36] bg-[#151D22] py-2.5 px-3 text-xs font-bold text-[#0BFF11]"
+          >
+            <QrCode className="w-4 h-4" />
+            <span>Перенести по QR</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onSyncNow}
+            disabled={syncingCloud}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#232F36] bg-[#151D22] py-2.5 px-3 text-xs font-bold text-white disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 text-[#0BFF11] ${syncingCloud ? 'animate-spin' : ''}`} />
+            <span>Синхронизация</span>
+          </button>
+        </div>
+
+        <button
+          type="submit"
+          className="w-full rounded-xl bg-[#0BFF11] py-3 text-sm font-extrabold text-[#070B0D]"
+        >
+          Сохранить профиль
+        </button>
+      </form>
+    </div>
+  );
+}
+
+export function NotificationsModal({
+  profile,
+  announcements,
+  syncQueue,
+  syncingCloud,
+  onRefreshCloud,
+  onPublishAnnouncement,
+  onMarkAllRead,
+  onRetrySyncQueue,
+  onClearSyncQueue,
+  onClose,
+}: {
+  profile: UserProfile;
+  announcements: SquadAnnouncement[];
+  syncQueue: SyncQueueItem[];
+  syncingCloud: boolean;
+  onRefreshCloud: () => void;
+  onPublishAnnouncement: (title: string, body: string, actionUrl?: string) => void;
+  onMarkAllRead: () => void;
+  onRetrySyncQueue: () => void;
+  onClearSyncQueue: () => void;
+  onClose: () => void;
+}) {
+  const notifSupported = typeof Notification !== 'undefined';
+  const [permState, setPermState] = useState<NotificationPermission>(
+    notifSupported ? Notification.permission : 'denied'
+  );
+  const [showComposer, setShowComposer] = useState(false);
+  const [annTitle, setAnnTitle] = useState('');
+  const [annBody, setAnnBody] = useState('');
+  const [annUrl, setAnnUrl] = useState('');
+
+  const requestNotifPermission = async () => {
+    if (!notifSupported) return;
+    const res = await Notification.requestPermission();
+    setPermState(res);
+  };
+
+  const handleBroadcast = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!annTitle.trim() || !annBody.trim()) return;
+    onPublishAnnouncement(annTitle.trim(), annBody.trim(), annUrl.trim() || undefined);
+    setAnnTitle('');
+    setAnnBody('');
+    setAnnUrl('');
+    setShowComposer(false);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="w-full max-w-md max-h-[88dvh] overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Bell className="w-4 h-4 text-[#0BFF11]" />
+            <h3 className="text-base font-extrabold text-white">Уведомления и объявления</h3>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onRefreshCloud}
+              disabled={syncingCloud}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-[11px] font-bold text-[#0BFF11] disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingCloud ? 'animate-spin' : ''}`} />
+              <span>Обновить</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg bg-[#151D22] text-[#A7B5BC]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Admin-only Announcement Broadcaster */}
+        {profile.role === 'ADMIN' && (
+          <div className="rounded-xl border border-[#01A824]/60 bg-[#151D22] p-3 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <Megaphone className="w-4 h-4 text-[#0BFF11]" />
+                <span className="text-xs font-extrabold text-white">Рассылка от Админа</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowComposer((v) => !v)}
+                className="text-[11px] font-bold text-[#0BFF11]"
+              >
+                {showComposer ? 'Свернуть' : '+ Объявление всем'}
+              </button>
+            </div>
+
+            {showComposer && (
+              <form onSubmit={handleBroadcast} className="space-y-2 pt-1">
+                <input
+                  type="text"
+                  value={annTitle}
+                  onChange={(e) => setAnnTitle(e.target.value)}
+                  placeholder="Заголовок объявления *"
+                  className="w-full rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-2 text-xs text-white outline-none focus:border-[#0BFF11]"
+                />
+                <textarea
+                  rows={2}
+                  value={annBody}
+                  onChange={(e) => setAnnBody(e.target.value)}
+                  placeholder="Текст уведомления для всего отряда..."
+                  className="w-full rounded-lg border border-[#232F36] bg-[#0E1417] p-2.5 text-xs text-white outline-none focus:border-[#0BFF11]"
+                />
+                <input
+                  type="url"
+                  value={annUrl}
+                  onChange={(e) => setAnnUrl(e.target.value)}
+                  placeholder="Ссылка на файл/пост (необязательно)"
+                  className="w-full rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-2 text-xs text-white outline-none"
+                />
+                <button
+                  type="submit"
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0BFF11] py-2 text-xs font-extrabold text-[#070B0D]"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Разослать всем бойцам</span>
+                </button>
+              </form>
+            )}
+          </div>
+        )}
+
+        {notifSupported && permState === 'denied' && (
+          <div className="rounded-xl border border-[#FF009D] bg-[#151D22] p-3 flex items-start gap-2.5">
+            <BellOff className="w-4 h-4 text-[#FF009D] shrink-0 mt-0.5" />
+            <p className="text-xs text-[#A7B5BC]">
+              <strong className="text-white">Уведомления отключены в браузере.</strong> Разрешите их в настройках сайта/телефона, чтобы не пропускать дедлайны задач.
+            </p>
+          </div>
+        )}
+
+        {notifSupported && permState === 'default' && (
+          <button
+            type="button"
+            onClick={requestNotifPermission}
+            className="w-full rounded-xl border border-[#01A824] bg-[#151D22] py-2.5 text-xs font-bold text-[#0BFF11]"
+          >
+            Включить push-уведомления о дедлайнах
+          </button>
+        )}
+
+        {syncQueue.length > 0 && (
+          <div className="rounded-xl border border-[#232F36] bg-[#151D22] p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold text-white">Очередь офлайн-отправки ({syncQueue.length})</p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={onRetrySyncQueue}
+                  className="text-[11px] font-bold text-[#0BFF11]"
+                >
+                  Отправить сейчас
+                </button>
+                <button
+                  type="button"
+                  onClick={onClearSyncQueue}
+                  className="text-[11px] font-bold text-[#FF009D]"
+                >
+                  Очистить
+                </button>
+              </div>
+            </div>
+            {syncQueue.map((item) => (
+              <div key={item.id} className="text-[11px] text-[#A7B5BC] flex justify-between">
+                <span className="truncate">{item.label}</span>
+                <span className="text-[#0BFF11] shrink-0">{item.status}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-[#A7B5BC]">События ({announcements.length})</span>
+            {announcements.some((a) => !a.readByMe) && (
+              <button
+                type="button"
+                onClick={onMarkAllRead}
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#0BFF11]"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Прочитать все</span>
+              </button>
+            )}
+          </div>
+
+          {announcements.length === 0 ? (
+            <p className="text-xs text-[#A7B5BC] text-center py-6">Новых оповещений пока нет.</p>
+          ) : (
+            announcements.map((a) => (
+              <div
+                key={a.id}
+                className={`rounded-xl border p-3 space-y-1 ${
+                  a.readByMe
+                    ? 'border-[#232F36] bg-[#151D22]/60'
+                    : 'border-[#01A824] bg-[#151D22]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase text-[#0BFF11]">
+                    {a.kind === 'DEADLINE' ? 'Дедлайн' : a.kind === 'PRESS' ? 'Пресс-центр' : 'Система'}
+                  </span>
+                  <span className="text-[10px] text-[#A7B5BC]">
+                    {new Date(a.createdAtMs).toLocaleDateString('ru-RU')}
+                  </span>
+                </div>
+                <p className="text-xs font-extrabold text-white">{a.title}</p>
+                <p className="text-xs text-[#A7B5BC] leading-relaxed">{a.body}</p>
+                {a.actionUrl && (
+                  <a
+                    href={a.actionUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 pt-1 text-[11px] font-bold text-[#0BFF11]"
+                  >
+                    <span>Открыть ссылку</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function AccessAndBridgeModal({
+  profile,
+  settings,
+  syncingCloud,
+  onRefreshCloud,
+  onPushAllToCloud,
+  onSaveProfile,
+  onUpdateSettings,
+  onResetSession,
+  onClose,
+  onShowToast,
+}: {
+  profile: UserProfile;
+  settings: AppSettings;
+  syncingCloud: boolean;
+  onRefreshCloud: () => void;
+  onPushAllToCloud: () => void;
+  onSaveProfile: (next: UserProfile) => void;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onResetSession: () => void;
+  onClose: () => void;
+  onShowToast: (msg: string) => void;
+}) {
+  const isPrivileged = profile.role === 'ADMIN' || profile.role === 'TRUSTED';
+  const [gasUrl, setGasUrl] = useState(profile.gasUrl);
+  const [repoSlug, setRepoSlug] = useState(profile.repoSlug);
+  const [showScript, setShowScript] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
+
+  const handleSaveCloudConfig = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSaveProfile({
+      ...profile,
+      gasUrl: gasUrl.trim(),
+      repoSlug: repoSlug.trim() || profile.repoSlug,
+      updatedAt: Date.now(),
+    });
+    onShowToast('Настройки облака сохранены');
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-base font-extrabold text-white">Доступ и связь</h3>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onRefreshCloud}
+              disabled={syncingCloud}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-[11px] font-bold text-[#0BFF11] disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingCloud ? 'animate-spin' : ''}`} />
+              <span>Обновить</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg bg-[#151D22] text-[#A7B5BC]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <PWAInstallCard onShowToast={onShowToast} />
+
+        {/* Cloud Connection */}
+        <form
+          onSubmit={handleSaveCloudConfig}
+          className="rounded-xl border border-[#232F36] bg-[#151D22] p-3.5 space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Cloud className="w-4 h-4 text-[#0BFF11]" />
+              <h4 className="text-xs font-extrabold text-white">Синхронизация Штаба и отложка ВК</h4>
+            </div>
+          </div>
+
+          {isPrivileged ? (
+            <>
+              <div>
+                <label className="block text-[11px] font-bold text-[#A7B5BC] mb-1">
+                  URL Google Apps Script
+                </label>
+                <input
+                  type="url"
+                  value={gasUrl}
+                  onChange={(e) => setGasUrl(e.target.value)}
+                  placeholder="https://script.google.com/macros/s/.../exec"
+                  className="w-full rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-2 text-xs text-white outline-none focus:border-[#0BFF11]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-[#A7B5BC] mb-1">
+                  Репозиторий данных (GitHub)
+                </label>
+                <input
+                  type="text"
+                  value={repoSlug}
+                  onChange={(e) => setRepoSlug(e.target.value)}
+                  className="w-full rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-2 text-xs text-white outline-none"
+                />
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  className="flex-1 rounded-lg bg-[#0BFF11] py-2 text-xs font-extrabold text-[#070B0D]"
+                >
+                  Сохранить URL
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowScript((v) => !v)}
+                  className="rounded-lg border border-[#232F36] bg-[#0E1417] px-3 py-2 text-xs font-bold text-white"
+                >
+                  {showScript ? 'Скрыть код' : 'Код GAS'}
+                </button>
+              </div>
+              {profile.role === 'ADMIN' && profile.gasUrl && (
+                <button
+                  type="button"
+                  onClick={onPushAllToCloud}
+                  disabled={syncingCloud}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#01A824] bg-[#0E1417] py-2 text-xs font-bold text-[#0BFF11] disabled:opacity-50"
+                >
+                  <UploadCloud className="w-3.5 h-3.5" />
+                  <span>Выгрузить состав, песни и гайды в облако</span>
+                </button>
+              )}
+              {showScript && (
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(GOOGLE_APPS_SCRIPT_FULL_TEMPLATE);
+                      onShowToast('Скрипт GAS (с поддержкой ВК и без кэша) скопирован');
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0E1417] border border-[#232F36] py-2 text-xs font-bold text-[#0BFF11]"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Скопировать весь Google Apps Script</span>
+                  </button>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-xs text-[#A7B5BC]">
+                {profile.gasUrl
+                  ? 'Подключено к серверу пресс-центра автоматически.'
+                  : 'Подключение подтянется автоматически после настройки Админом или по QR.'}
+              </p>
+              <button
+                type="button"
+                onClick={onRefreshCloud}
+                disabled={syncingCloud}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#232F36] bg-[#0E1417] py-2 text-xs font-bold text-[#0BFF11]"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingCloud ? 'animate-spin' : ''}`} />
+                <span>Загрузить актуальные данные с сервера</span>
+              </button>
+            </div>
+          )}
+        </form>
+
+        {/* Version info + Build bump */}
+        <div className="rounded-xl border border-[#232F36] bg-[#151D22] p-3 flex items-center justify-between">
+          <div>
+            <p className="text-xs font-bold text-white">Версия приложения</p>
+            <p className="text-[11px] font-mono text-[#A7B5BC]">
+              v{settings.appVersionName} • build {settings.appBuildCode}
+            </p>
+          </div>
+          {profile.role === 'ADMIN' && (
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateSettings({ appBuildCode: settings.appBuildCode + 1 });
+                onShowToast(`Сборка обновлена: build ${settings.appBuildCode + 1}`);
+              }}
+              className="rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-1.5 text-[11px] font-bold text-[#0BFF11]"
+            >
+              +1 Build
+            </button>
+          )}
+        </div>
+
+        {/* Danger Zone separated cleanly */}
+        <div className="rounded-xl border border-[#FF009D]/60 bg-[#151D22] p-3.5 space-y-2.5">
+          <div className="flex items-center gap-2 text-[#FF009D]">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <h4 className="text-xs font-extrabold uppercase tracking-wider">Опасная зона</h4>
+          </div>
+
+          {!confirmLogout ? (
+            <button
+              type="button"
+              onClick={() => setConfirmLogout(true)}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#FF009D]/60 bg-[#0E1417] py-2.5 text-xs font-bold text-[#FF009D]"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Выйти из профиля на этом устройстве</span>
+            </button>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-xs text-[#A7B5BC]">
+                Вы точно хотите сбросить привязку аккаунта на этом устройстве? Потребуется повторный вход по кодовой фразе или QR.
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmLogout(false)}
+                  className="flex-1 rounded-lg border border-[#232F36] bg-[#0E1417] py-2 text-xs font-bold text-white"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  onClick={onResetSession}
+                  className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-[#FF009D] py-2 text-xs font-extrabold text-white"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  <span>Сбросить</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
