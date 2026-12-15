@@ -8,6 +8,7 @@ export interface QrInvitePayload {
   repoSlug: string;
   gasUrl: string;
   role: 'MEMBER' | 'TRUSTED';
+  activation?: string;
   issuedBy: string;
 }
 
@@ -21,6 +22,7 @@ export interface QrProfileTransferPayload {
   phoneEncrypted?: string;
   pinHash?: string;
   adminIssued?: boolean;
+  activation?: string;
   issuedBy?: string;
   gasUrl: string;
   repoSlug: string;
@@ -105,7 +107,7 @@ export function QrCodeDisplayModal({
           <span>
             {payload.type === 'AVANPOST_PROFILE_V1'
               ? payload.adminIssued
-                ? 'Отправьте этот QR-код бойцу (можно скачать картинкой и скинуть в ВК). При входе по QR он задаст новый PIN и бесшовно получит свой аккаунт и роль.'
+                ? 'Передайте QR лично бойцу. Он действует 15 минут. При входе по QR он задаст новый PIN и бесшовно получит свой аккаунт и роль.'
                 : 'Отсканируйте этот код на новом устройстве. Для активации потребуется ваш 4-значный PIN — дубль бойца в Штабе не создастся.'
               : 'Боец наводит камеру в экране входа или выбирает скриншот — ключ отряда и подключение подтянутся автоматически.'}
           </span>

@@ -1,3 +1,4 @@
+import { DEFAULT_ROSTER_URL } from './src/lib/rosterUrl.ts';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import express from 'express';
@@ -131,6 +132,22 @@ async function startServer() {
   });
 
   app.post('/api/ai/generate', async (req, res) => {
+    const { actorId, session } = req.body ?? {};
+    if (!actorId || !session) return res.status(401).json({ error: 'Войдите в профиль' });
+    try {
+      const verification = await fetch(process.env.VITE_ROSTER_URL || DEFAULT_ROSTER_URL, {
+        method: 'POST',
+        signal: AbortSignal.timeout(20000),
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'verify_session', actorId, session }),
+      });
+      const result = await verification.json();
+      if (!verification.ok || !result.ok || result.verified !== true) {
+        return res.status(401).json({ error: 'Штаб не подтвердил вход' });
+      }
+    } catch {
+      return res.status(503).json({ error: 'Сервер Штаба временно недоступен' });
+    }
     try {
       const providers = getAvailableProviders();
       const {
@@ -358,7 +375,13 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(express.static(distPath, {
+      setHeaders(res, file) {
+        if (['sw.js', 'index.html', 'registerSW.js', 'manifest.webmanifest'].includes(path.basename(file))) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      },
+    }));
     app.get('*', (_req, res) => {
       const indexHtml = path.join(distPath, 'index.html');
       if (fs.existsSync(indexHtml)) {

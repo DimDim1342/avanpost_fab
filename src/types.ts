@@ -20,6 +20,7 @@ export interface UserProfile {
   phone?: string;
   phoneEncrypted?: string;
   pinHash: string;
+  session?: string;
   gasUrl: string;
   repoSlug: string;
   unlocked: boolean;
@@ -249,6 +250,7 @@ export interface AiChatMessage {
 }
 
 export interface SyncQueueItem {
+  ownerId?: string;
   id: string;
   kind: string;
   label: string;

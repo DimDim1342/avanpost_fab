@@ -1,3 +1,4 @@
+import { postGasAction } from '../lib/cloudSync';
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -37,6 +38,7 @@ export function ProfileModal({
   roster,
   syncingCloud,
   onSaveProfile,
+  onOpenAccess,
   onOpenTransferQr,
   onSyncNow,
   onClose,
@@ -46,6 +48,7 @@ export function ProfileModal({
   roster: RosterMember[];
   syncingCloud: boolean;
   onSaveProfile: (next: UserProfile) => void;
+  onOpenAccess: () => void;
   onOpenTransferQr: () => void;
   onSyncNow: () => void;
   onClose: () => void;
@@ -56,6 +59,7 @@ export function ProfileModal({
   const [avatarPhoto, setAvatarPhoto] = useState(profile.avatarPhotoDataUrl || '');
   const [vkUrl, setVkUrl] = useState(profile.vkUrl || '');
   const [phone, setPhone] = useState(profile.phone || '');
+  const [currentPin, setCurrentPin] = useState('');
   const [newPin, setNewPin] = useState('');
   const photoRef = useRef<HTMLInputElement | null>(null);
 
@@ -104,25 +108,32 @@ export function ProfileModal({
       onShowToast(`Эмодзи ${avatarEmoji} уже занят бойцом «${ownerOfChosen}»`);
       return;
     }
-    let nextPinHash = profile.pinHash;
-    if (newPin.trim()) {
-      if (!/^\d{4}$/.test(newPin.trim())) {
-        onShowToast('PIN-код должен состоять ровно из 4 цифр');
+    let session = profile.session;
+    if (newPin || currentPin) {
+      if (!/^[0-9]{4}$/.test(newPin) || !/^[0-9]{4}$/.test(currentPin)) {
+        onShowToast('Введите текущий и новый PIN по 4 цифры');
         return;
       }
-      nextPinHash = await hashPin(newPin.trim());
+      const response = await postGasAction(profile, {
+        action: 'pin_login', profileId: profile.profileId,
+        pinHash: await hashPin(currentPin), newPinHash: await hashPin(newPin),
+      });
+      if (!response.ok || !response.session) {
+        onShowToast(response.error || 'Сервер не подтвердил смену PIN');
+        return;
+      }
+      session = response.session;
     }
-    onSaveProfile({
+    await onSaveProfile({
       ...profile,
       nickname: nickname.trim(),
       avatarEmoji,
       avatarPhotoDataUrl: avatarPhoto,
       vkUrl: vkUrl.trim(),
       phone: phone.trim(),
-      pinHash: nextPinHash,
+      session,
       updatedAt: Date.now(),
     });
-    onShowToast('Профиль обновлён');
     onClose();
   };
 
@@ -287,15 +298,18 @@ export function ProfileModal({
 
         <div>
           <label className="block text-xs font-bold text-[#A7B5BC] mb-1">
-            Сменить 4-значный PIN для QR-переноса (оставьте пустым, чтобы не менять)
+            Сменить 4-значный PIN для входа и QR-переноса (оставьте пустым, чтобы не менять)
           </label>
+          <input type="password" inputMode="numeric" maxLength={4} value={currentPin}
+            onChange={e => setCurrentPin(e.target.value.replace(/[^0-9]/g, ''))}
+            placeholder="Текущий PIN" className="mb-2 w-full rounded-xl bg-[#151D22] p-3 text-white" />
           <input
             type="password"
             inputMode="numeric"
             maxLength={4}
             value={newPin}
             onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
-            placeholder="••••"
+            placeholder="Новый PIN"
             className="w-full rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 font-mono text-sm text-white"
           />
         </div>
@@ -329,6 +343,9 @@ export function ProfileModal({
           className="w-full rounded-xl bg-[#0BFF11] py-3 text-sm font-extrabold text-[#070B0D]"
         >
           Сохранить профиль
+        </button>
+        <button type="button" onClick={onOpenAccess} className="w-full py-2 text-sm text-[#A7B5BC]">
+          Доступ и связь · Выход и удаление аккаунта
         </button>
       </form>
     </div>
@@ -575,7 +592,6 @@ export function AccessAndBridgeModal({
   syncingCloud,
   onRefreshCloud,
   onPushAllToCloud,
-  onSaveProfile,
   onUpdateSettings,
   onResetSession,
   onClose,
@@ -586,28 +602,34 @@ export function AccessAndBridgeModal({
   syncingCloud: boolean;
   onRefreshCloud: () => void;
   onPushAllToCloud: () => void;
-  onSaveProfile: (next: UserProfile) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onResetSession: () => void;
   onClose: () => void;
   onShowToast: (msg: string) => void;
 }) {
   const isPrivileged = profile.role === 'ADMIN' || profile.role === 'TRUSTED';
-  const [gasUrl, setGasUrl] = useState(profile.gasUrl);
-  const [repoSlug, setRepoSlug] = useState(profile.repoSlug);
   const [showScript, setShowScript] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const [deletePin, setDeletePin] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
-  const handleSaveCloudConfig = (e: React.FormEvent) => {
-    e.preventDefault();
-    onSaveProfile({
-      ...profile,
-      gasUrl: gasUrl.trim(),
-      repoSlug: repoSlug.trim() || profile.repoSlug,
-      updatedAt: Date.now(),
-    });
-    onShowToast('Настройки облака сохранены');
+  const deleteAccount = async () => {
+    if (deleting || deletePin.length !== 4) return;
+    setDeleting(true);
+    try {
+      const result = await postGasAction(profile, { action: 'delete_self', pinHash: await hashPin(deletePin) });
+      if (result.ok && result.deletedId === profile.profileId) {
+        onResetSession();
+      } else {
+        setDeleteError(result.error || 'Сервер не подтвердил удаление');
+      }
+    } finally {
+      setDeleting(false);
+    }
   };
+
+
 
   return (
     <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -637,49 +659,19 @@ export function AccessAndBridgeModal({
         <PWAInstallCard onShowToast={onShowToast} />
 
         {/* Cloud Connection */}
-        <form
-          onSubmit={handleSaveCloudConfig}
+        <div
           className="rounded-xl border border-[#232F36] bg-[#151D22] p-3.5 space-y-2.5"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Cloud className="w-4 h-4 text-[#0BFF11]" />
-              <h4 className="text-xs font-extrabold text-white">Синхронизация Штаба и отложка ВК</h4>
+              <h4 className="text-xs font-extrabold text-white">Синхронизация Штаба</h4>
             </div>
           </div>
 
           {isPrivileged ? (
             <>
-              <div>
-                <label className="block text-[11px] font-bold text-[#A7B5BC] mb-1">
-                  URL Google Apps Script
-                </label>
-                <input
-                  type="url"
-                  value={gasUrl}
-                  onChange={(e) => setGasUrl(e.target.value)}
-                  placeholder="https://script.google.com/macros/s/.../exec"
-                  className="w-full rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-2 text-xs text-white outline-none focus:border-[#0BFF11]"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-[#A7B5BC] mb-1">
-                  Репозиторий данных (GitHub)
-                </label>
-                <input
-                  type="text"
-                  value={repoSlug}
-                  onChange={(e) => setRepoSlug(e.target.value)}
-                  className="w-full rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-2 text-xs text-white outline-none"
-                />
-              </div>
               <div className="flex gap-2">
-                <button
-                  type="submit"
-                  className="flex-1 rounded-lg bg-[#0BFF11] py-2 text-xs font-extrabold text-[#070B0D]"
-                >
-                  Сохранить URL
-                </button>
                 <button
                   type="button"
                   onClick={() => setShowScript((v) => !v)}
@@ -696,7 +688,7 @@ export function AccessAndBridgeModal({
                   className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#01A824] bg-[#0E1417] py-2 text-xs font-bold text-[#0BFF11] disabled:opacity-50"
                 >
                   <UploadCloud className="w-3.5 h-3.5" />
-                  <span>Выгрузить состав, песни и гайды в облако</span>
+                  <span>Выгрузить песни и гайды в облако</span>
                 </button>
               )}
               {showScript && (
@@ -705,7 +697,7 @@ export function AccessAndBridgeModal({
                     type="button"
                     onClick={async () => {
                       await navigator.clipboard.writeText(GOOGLE_APPS_SCRIPT_FULL_TEMPLATE);
-                      onShowToast('Скрипт GAS (с поддержкой ВК и без кэша) скопирован');
+                      onShowToast('Скрипт GAS скопирован');
                     }}
                     className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0E1417] border border-[#232F36] py-2 text-xs font-bold text-[#0BFF11]"
                   >
@@ -733,7 +725,7 @@ export function AccessAndBridgeModal({
               </button>
             </div>
           )}
-        </form>
+        </div>
 
         {/* Version info + Build bump */}
         <div className="rounded-xl border border-[#232F36] bg-[#151D22] p-3 flex items-center justify-between">
@@ -764,6 +756,18 @@ export function AccessAndBridgeModal({
             <h4 className="text-xs font-extrabold uppercase tracking-wider">Опасная зона</h4>
           </div>
 
+          <details className="text-sm text-[#FF009D]">
+            <summary>Удалить аккаунт</summary>
+            <p className="my-2 text-xs text-white">Профиль будет удалён из Штаба. Вход на всех устройствах будет закрыт. Введите PIN для подтверждения.</p>
+            <input type="password" inputMode="numeric" placeholder="PIN профиля" maxLength={4}
+              value={deletePin} onChange={e => setDeletePin(e.target.value.replace(/[^0-9]/g, ''))}
+              className="w-full rounded-xl bg-[#070B0D] p-3 text-white" />
+            {deleteError && <p role="alert">{deleteError}</p>}
+            <button type="button" disabled={deleting || deletePin.length !== 4}
+              onClick={deleteAccount} className="mt-2 w-full rounded-xl bg-[#FF009D] p-3 font-bold text-white disabled:opacity-50">
+              {deleting ? 'Удаление…' : 'Удалить аккаунт навсегда'}
+            </button>
+          </details>
           {!confirmLogout ? (
             <button
               type="button"
@@ -776,7 +780,7 @@ export function AccessAndBridgeModal({
           ) : (
             <div className="space-y-2">
               <p className="text-xs text-[#A7B5BC]">
-                Вы точно хотите сбросить привязку аккаунта на этом устройстве? Потребуется повторный вход по кодовой фразе или QR.
+                Вы точно хотите сбросить привязку аккаунта на этом устройстве? Потребуется повторный вход по PIN или QR.
               </p>
               <div className="flex gap-2">
                 <button

@@ -21,6 +21,7 @@ import {
   fetchAllCloudData,
   generateUpcomingCalendarTasks,
   postGasAction,
+  ROSTER_URL,
   pushUserPresence,
 } from './lib/cloudSync';
 import {
@@ -105,7 +106,10 @@ export function App() {
   const [customDates, setCustomDates] = useState<SquadCalendarEvent[]>([]);
   const [announcements, setAnnouncements] = useState<SquadAnnouncement[]>([]);
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
-  const [syncQueue, setSyncQueue] = useState<SyncQueueItem[]>([]);
+  const [queuedItems, setSyncQueue] = useState<SyncQueueItem[]>([]);
+  const syncQueue = useMemo(() => queuedItems.filter(item =>
+    item.ownerId === profile.profileId && item.kind !== 'users_replace'
+  ), [queuedItems, profile.profileId]);
 
   // Active editor / cross-tab linking
   const [editorState, setEditorState] = useState<EditorState | null>(null);
@@ -190,6 +194,12 @@ export function App() {
 
       if (!active) return;
 
+      const previousOwner = boot.profile.unlocked ? boot.profile.profileId : undefined;
+      boot.profile.gasUrl = ROSTER_URL;
+      if (!boot.profile.session && boot.profile.unlocked) {
+        const previousId = boot.profile.profileId;
+        boot.profile = { ...createDefaultProfile(), nickname: previousId, gasUrl: ROSTER_URL };
+      }
       setProfile(boot.profile);
       setCustomTemplates(storedTpls);
       setSavedProjects(storedProjs);
@@ -201,7 +211,9 @@ export function App() {
       setNotes(storedNotes);
       setCustomDates(storedDates);
       setAiMessages(storedChat);
-      setSyncQueue(storedQueue);
+      setSyncQueue(storedQueue.map(item => ({
+        ...item, ownerId: item.ownerId || previousOwner,
+      })));
       setRoster(storedRoster);
 
       // Generate upcoming 7-day calendar tasks locally too
@@ -225,28 +237,39 @@ export function App() {
     };
   }, []);
 
+  const revision = React.useRef(0);
+  const resetSession = useCallback(async () => {
+    revision.current++;
+    const fresh = createDefaultProfile();
+    setProfile(fresh);
+    setRoster([]);
+    setQrDisplayPayload(null);
+    setShowAccessModal(false);
+    setShowProfileModal(false);
+    await persistProfile(fresh);
+    await kvSet('squad_roster', []);
+    await kvSet('last_login', null);
+  }, []);
+
   const syncWithCloud = useCallback(
     async (targetProfile: UserProfile, silent = false) => {
       if (!targetProfile.unlocked) return;
       setSyncingCloud(true);
       try {
+        const current = ++revision.current;
         const res = await fetchAllCloudData(targetProfile);
-        let updatedProf = targetProfile;
-        if (res.discoveredGasUrl && !targetProfile.gasUrl) {
-          updatedProf = await persistProfile({
-            ...targetProfile,
-            gasUrl: res.discoveredGasUrl,
-          });
-          setProfile(updatedProf);
+        if (current !== revision.current) return;
+        if (res.expired) {
+          await resetSession();
+          return;
         }
-
+        let updatedProf = targetProfile;
         if (res.users) {
           setRoster(res.users);
           await kvSet('squad_roster', res.users);
           const meInCloud = res.users.find(
             (u) =>
-              u.profileId === updatedProf.profileId ||
-              (updatedProf.nickname && u.nickname === updatedProf.nickname)
+              u.profileId === updatedProf.profileId
           );
           if (meInCloud && (meInCloud.role !== updatedProf.role || meInCloud.isBlocked !== updatedProf.isBlocked)) {
             updatedProf = await persistProfile({
@@ -301,7 +324,7 @@ export function App() {
           await kvSet('squad_tasks', merged);
           if (autoCal.length && updatedProf.gasUrl) {
             for (const calTask of autoCal) {
-              postGasAction(updatedProf.gasUrl, { action: 'task_update', task: calTask });
+              postGasAction(updatedProf, { action: 'task_update', task: calTask });
             }
           }
           const nextAlerts = buildSystemAndDeadlineAlerts(
@@ -317,8 +340,8 @@ export function App() {
         }
 
         // Push user presence so freshly registered users show up right away
-        if (updatedProf.gasUrl && updatedProf.nickname) {
-          await pushUserPresence(updatedProf);
+        if (current === revision.current && res.ok && updatedProf.nickname) {
+          await pushUserPresence(updatedProf, true);
         }
 
         if (!silent) {
@@ -328,55 +351,66 @@ export function App() {
         setSyncingCloud(false);
       }
     },
-    [announcements, customDates, showToast]
+    [announcements, customDates, showToast, resetSession]
   );
 
   // Run initial cloud sync once unlocked & bootstrapped
   useEffect(() => {
-    if (bootstrapped && profile.unlocked && isOnline) {
-      syncWithCloud(profile, true);
-    }
+    if (!bootstrapped || !profile.unlocked || !isOnline) return;
+    const refresh = () => {
+      if (document.visibilityState === 'visible') void syncWithCloud(profile, true);
+    };
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    return () => document.removeEventListener('visibilitychange', refresh);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bootstrapped, profile.unlocked]);
+  }, [bootstrapped, profile.unlocked, profile.session, isOnline]);
 
+  const sending = React.useRef(false);
   const sendCloudMutation = useCallback(
     async (kind: string, label: string, body: Record<string, unknown>) => {
-      if (!profile.gasUrl || !isOnline) {
-        if (profile.gasUrl) {
-          const entry = await enqueueSyncItem({ kind, label, payload: body });
-          setSyncQueue((prev) => [...prev, entry]);
-        }
-        return;
+      if (!profile.unlocked || !profile.session) return false;
+      const result = isOnline ? await postGasAction(profile, body) : { ok: false, retry: true };
+      if (result.ok) return true;
+      if (result.retry) {
+        const entry = await enqueueSyncItem({ kind, label, payload: body, ownerId: profile.profileId });
+        setSyncQueue(prev => [...prev, entry]);
+        showToast('Изменения сохранены в очереди');
+      } else {
+        showToast(result.error || 'Сервер отклонил изменение');
+        if (result.expired) await resetSession();
       }
-      const res = await postGasAction(profile.gasUrl, body);
-      if (!res.ok) {
-        const entry = await enqueueSyncItem({ kind, label, payload: body });
-        setSyncQueue((prev) => [...prev, entry]);
-      }
+      return false;
     },
-    [isOnline, profile.gasUrl]
+    [isOnline, profile, showToast, resetSession]
   );
 
   const flushSyncQueue = useCallback(async () => {
-    if (!profile.gasUrl || !isOnline || syncQueue.length === 0) return;
-    for (const item of syncQueue) {
-      const res = await postGasAction(profile.gasUrl, item.payload as Record<string, unknown>);
-      if (res.ok) {
+    if (sending.current || !profile.session || !profile.unlocked || !isOnline) return;
+    sending.current = true;
+    try {
+      for (const item of syncQueue) {
+        const result = await postGasAction(profile, item.payload as Record<string, unknown>);
+        if (!result.ok) {
+          if (result.expired) await resetSession();
+          else showToast(result.error || 'Очередь сохранена на устройстве');
+          return;
+        }
         await removeSyncItem(item.id);
-        setSyncQueue((prev) => prev.filter((x) => x.id !== item.id));
+        setSyncQueue(prev => prev.filter(x => x.id !== item.id));
       }
+    } finally {
+      sending.current = false;
     }
-    showToast('Очередь синхронизации отправлена');
-  }, [isOnline, profile.gasUrl, showToast, syncQueue]);
+  }, [isOnline, profile, showToast, syncQueue, resetSession]);
 
   useEffect(() => {
-    if (isOnline && syncQueue.length > 0 && profile.gasUrl) {
-      flushSyncQueue();
-    }
-  }, [isOnline, syncQueue.length, profile.gasUrl, flushSyncQueue]);
+    if (isOnline && profile.unlocked) void flushSyncQueue();
+  }, [isOnline, profile.unlocked]);
 
   const handleSaveProfile = async (next: UserProfile) => {
-    const saved = await persistProfile(next);
+    revision.current++;
+    const saved = await persistProfile({ ...next, gasUrl: ROSTER_URL });
     setProfile(saved);
     // Update local roster entry immediately so Staff view never feels stale
     setRoster((prev) => {
@@ -399,14 +433,35 @@ export function App() {
       return updated;
     });
 
-    if (saved.unlocked) {
-      if (saved.gasUrl && isOnline) {
-        await pushUserPresence(saved);
-        syncWithCloud(saved, true);
-      } else if (!saved.gasUrl) {
-        syncWithCloud(saved, true);
-      }
+    if (profile.unlocked && saved.unlocked) {
+      const confirmed = isOnline && await pushUserPresence(saved);
+      showToast(confirmed ? 'Профиль обновлён' : 'Изменения профиля сохранены только на устройстве');
     }
+  };
+
+  const openMemberQr = async (member: RosterMember, create: boolean) => {
+    const self = member.profileId === profile.profileId;
+    let activation: string | undefined;
+    if (!self) {
+      const result = await postGasAction(profile, create
+        ? { action: 'preset', user: member }
+        : { action: 'issue_activation', profileId: member.profileId });
+      if (!result.ok || !result.activation) {
+        showToast(result.error || 'Сервер не подтвердил выдачу QR');
+        return;
+      }
+      activation = result.activation;
+      if (create) void syncWithCloud(profile, true);
+    }
+    setQrDisplayPayload({
+      title: 'Передача профиля',
+      subtitle: member.nickname,
+      payload: {
+        type: 'AVANPOST_PROFILE_V1', profileId: member.profileId, nickname: member.nickname,
+        role: member.role, avatarEmoji: member.avatarEmoji, adminIssued: !self, activation,
+        gasUrl: ROSTER_URL, repoSlug: profile.repoSlug, issuedBy: profile.nickname,
+      },
+    });
   };
 
   const allTemplates = useMemo(
@@ -428,10 +483,10 @@ export function App() {
   }
 
   if (!profile.unlocked) {
-    return <AuthGateScreen profile={profile} roster={roster} onUnlock={handleSaveProfile} />;
+    return <AuthGateScreen profile={profile} onUnlock={handleSaveProfile} />;
   }
 
-  if (profile.isBlocked && profile.role !== 'ADMIN') {
+  if (profile.isBlocked) {
     return (
       <div className="min-h-dvh bg-[#070B0D] text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
         <ShieldAlert className="w-12 h-12 text-[#FF009D]" />
@@ -457,7 +512,6 @@ export function App() {
           editorState={editorState}
           isLiteMode={settings.isLiteMode}
           defaultExportFormat={settings.defaultExportFormat}
-          profile={profile}
           onChangeState={setEditorState}
           onSaveProject={async (st) => {
             const proj: SavedProject = {
@@ -701,87 +755,43 @@ export function App() {
               setCustomDates(next);
               kvSet('custom_dates', next);
             }}
-            onUpdateRosterMember={(memberProfileId, patch) => {
-              const next = roster.map((m) =>
-                m.profileId === memberProfileId ? { ...m, ...patch } : m
-              );
-              setRoster(next);
-              kvSet('squad_roster', next);
-              sendCloudMutation('users_replace', 'Обновление ролей Штаба', {
-                action: 'users_replace',
-                users: next,
-              });
+            onUpdateRosterMember={async (memberProfileId, patch) => {
+              const result = await postGasAction(profile, { action: 'user_update', profileId: memberProfileId, patch });
+              if (!result.ok || !result.user) {
+                showToast(result.error || 'Сервер не подтвердил изменение');
+                return;
+              }
+              showToast('Права участника обновлены');
+              await syncWithCloud(profile, true);
             }}
-            onDeleteRosterMember={(memberProfileId) => {
-              const next = roster.filter((m) => m.profileId !== memberProfileId);
+            onDeleteRosterMember={async (memberProfileId) => {
+              const result = await postGasAction(profile, { action: 'user_delete', profileId: memberProfileId });
+              if (!result.ok || result.deletedId !== memberProfileId) {
+                showToast(result.error || 'Сервер не подтвердил удаление');
+                return;
+              }
+              const next = roster.filter(m => m.profileId !== memberProfileId);
               setRoster(next);
-              kvSet('squad_roster', next);
-              sendCloudMutation('users_replace', 'Удаление участника из Штаба', {
-                action: 'users_replace',
-                users: next,
-              });
+              await kvSet('squad_roster', next);
               showToast('Боец удалён из списка Штаба');
             }}
-            onOpenMemberTransferQr={(member) => {
-              const isSelfMember =
-                member.profileId === profile.profileId ||
-                member.nickname.trim().toLowerCase() === profile.nickname.trim().toLowerCase();
-              setQrDisplayPayload({
-                title: `Передача аккаунта: ${member.nickname}`,
-                subtitle: `Роль: ${member.role === 'ADMIN' ? 'Админ' : member.role === 'TRUSTED' ? 'Доверенный' : 'Боец'} • Сканируйте на новом устройстве`,
-                payload: {
-                  type: 'AVANPOST_PROFILE_V1',
-                  profileId: member.profileId,
-                  nickname: member.nickname,
-                  role: member.role,
-                  avatarEmoji: member.avatarEmoji || '⚡',
-                  vkUrl: member.vkUrl,
-                  phoneEncrypted: member.phoneEncrypted,
-                  pinHash: isSelfMember ? profile.pinHash : '',
-                  adminIssued: !isSelfMember,
-                  issuedBy: profile.nickname,
-                  gasUrl: profile.gasUrl,
-                  repoSlug: profile.repoSlug,
-                },
-              });
-            }}
-            onCreatePresetMemberQr={(newMember) => {
-              const next = [newMember, ...roster];
-              setRoster(next);
-              kvSet('squad_roster', next);
-              sendCloudMutation('users_replace', `Выдан аккаунт: ${newMember.nickname}`, {
-                action: 'users_replace',
-                users: next,
-              });
-              setQrDisplayPayload({
-                title: `Аккаунт для ${newMember.nickname}`,
-                subtitle: `Роль: ${newMember.role === 'ADMIN' ? 'Админ' : newMember.role === 'TRUSTED' ? 'Доверенный' : 'Боец'}`,
-                payload: {
-                  type: 'AVANPOST_PROFILE_V1',
-                  profileId: newMember.profileId,
-                  nickname: newMember.nickname,
-                  role: newMember.role,
-                  avatarEmoji: newMember.avatarEmoji,
-                  adminIssued: true,
-                  issuedBy: profile.nickname,
-                  gasUrl: profile.gasUrl,
-                  repoSlug: profile.repoSlug,
-                },
-              });
-            }}
-            onOpenInviteQr={() =>
+            onOpenMemberTransferQr={member => openMemberQr(member, false)}
+            onCreatePresetMemberQr={member => openMemberQr(member, true)}
+            onOpenInviteQr={async () => {
+              const result = await postGasAction(profile, { action: 'invite' });
+              if (!result.ok || !result.activation) {
+                showToast(result.error || 'Приглашение не создано');
+                return;
+              }
               setQrDisplayPayload({
                 title: 'Приглашение в Штаб',
-                subtitle: 'Покажите этот QR-код новому бойцу при регистрации',
+                subtitle: 'Одноразовый QR действует 15 минут. Новый код заменяет предыдущий.',
                 payload: {
-                  type: 'AVANPOST_INVITE_V1',
-                  repoSlug: profile.repoSlug,
-                  gasUrl: profile.gasUrl,
-                  role: 'MEMBER',
-                  issuedBy: profile.nickname,
+                  type: 'AVANPOST_INVITE_V1', activation: result.activation,
+                  repoSlug: profile.repoSlug, gasUrl: ROSTER_URL, role: 'MEMBER', issuedBy: profile.nickname,
                 },
-              })
-            }
+              });
+            }}
             onShowToast={showToast}
           />
         )}
@@ -1011,24 +1021,11 @@ export function App() {
           roster={roster}
           syncingCloud={syncingCloud}
           onSaveProfile={handleSaveProfile}
-          onOpenTransferQr={() =>
-            setQrDisplayPayload({
-              title: 'Перенос профиля по QR',
-              subtitle: `Профиль: ${profile.nickname}`,
-              payload: {
-                type: 'AVANPOST_PROFILE_V1',
-                profileId: profile.profileId,
-                nickname: profile.nickname,
-                role: profile.role,
-                avatarEmoji: profile.avatarEmoji,
-                vkUrl: profile.vkUrl,
-                phoneEncrypted: profile.phoneEncrypted,
-                pinHash: profile.pinHash,
-                gasUrl: profile.gasUrl,
-                repoSlug: profile.repoSlug,
-              },
-            })
-          }
+          onOpenAccess={() => {
+            setShowProfileModal(false);
+            setShowAccessModal(true);
+          }}
+          onOpenTransferQr={() => openMemberQr({ ...profile, lastSeenMillis: Date.now() }, false)}
           onSyncNow={() => syncWithCloud(profile, false)}
           onClose={() => setShowProfileModal(false)}
           onShowToast={showToast}
@@ -1094,11 +1091,7 @@ export function App() {
             }
             setSyncingCloud(true);
             try {
-              await Promise.all([
-                sendCloudMutation('users_replace', 'Выгрузка состава Штаба', {
-                  action: 'users_replace',
-                  users: roster,
-                }),
+              const successful = await Promise.all([
                 sendCloudMutation('songs_replace', 'Выгрузка базы песен', {
                   action: 'songs_replace',
                   songs,
@@ -1108,19 +1101,13 @@ export function App() {
                   guides,
                 }),
               ]);
-              showToast('Состав, песни и гайды отправлены в облако');
+              if (successful.every(Boolean)) showToast('Песни и гайды отправлены в облако');
             } finally {
               setSyncingCloud(false);
             }
           }}
-          onSaveProfile={handleSaveProfile}
           onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
-          onResetSession={async () => {
-            const fresh = createDefaultProfile();
-            await persistProfile(fresh);
-            setProfile(fresh);
-            setShowAccessModal(false);
-          }}
+          onResetSession={resetSession}
           onClose={() => setShowAccessModal(false)}
           onShowToast={showToast}
         />

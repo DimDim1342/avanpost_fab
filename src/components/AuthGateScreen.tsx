@@ -1,21 +1,21 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Lock, QrCode, RefreshCw, Shield, Sparkles } from 'lucide-react';
-import { AVATAR_EMOJIS, verifyAccessPhrase } from '../data/avanpostData';
-import { fetchAllCloudData } from '../lib/cloudSync';
+import { AVATAR_EMOJIS } from '../data/avanpostData';
+import { ROSTER_URL, normalizeUsersList, postGasAction } from '../lib/cloudSync';
 import { decryptPhoneFromCloud, hashPin } from '../lib/crypto';
-import { RosterMember, UserProfile } from '../types';
+import { UserProfile } from '../types';
 import { DecodedQrPayload, QrScannerModal } from './QrModal';
 
 export function AuthGateScreen({
   profile,
-  roster,
   onUnlock,
 }: {
   profile: UserProfile;
-  roster: RosterMember[];
   onUnlock: (updatedProfile: UserProfile) => void;
 }) {
-  const [liveRoster, setLiveRoster] = useState<RosterMember[]>(roster);
+  const [login, setLogin] = useState(true);
+  const [activation, setActivation] = useState('');
+  const [takenEmojis, setTakenEmojis] = useState(new Set<string>());
   const [loadingRoster, setLoadingRoster] = useState(false);
 
   const [nickname, setNickname] = useState(profile.nickname || '');
@@ -35,182 +35,93 @@ export function AuthGateScreen({
   const refreshCloudRoster = async () => {
     setLoadingRoster(true);
     try {
-      const res = await fetchAllCloudData(profile);
-      if (res.users) {
-        setLiveRoster(res.users);
-      }
+      const result = await postGasAction(profile, { action: 'avatars' });
+      if (Array.isArray(result.avatars)) setTakenEmojis(new Set(result.avatars));
     } finally {
       setLoadingRoster(false);
     }
   };
 
   useEffect(() => {
-    refreshCloudRoster();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const takenNicknames = useMemo(() => {
-    const map = new Map<string, RosterMember>();
-    for (const m of liveRoster) {
-      if (m.profileId === profile.profileId) continue;
-      const key = m.nickname.trim().toLowerCase();
-      if (key) map.set(key, m);
-    }
-    return map;
-  }, [liveRoster, profile.profileId]);
-
-  const nicknameOwner = useMemo(() => {
-    const key = nickname.trim().toLowerCase();
-    return key ? takenNicknames.get(key) || null : null;
-  }, [nickname, takenNicknames]);
-
-  const takenEmojis = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const m of liveRoster) {
-      if (!m.avatarEmoji) continue;
-      if (m.profileId === profile.profileId) continue;
-      if (nickname.trim() && m.nickname.toLowerCase() === nickname.trim().toLowerCase()) continue;
-      map.set(m.avatarEmoji, m.nickname);
-    }
-    return map;
-  }, [liveRoster, nickname, profile.profileId]);
+    if (!login) void refreshCloudRoster();
+  }, [login]);
 
   useEffect(() => {
-    if (!avatarEmoji || takenEmojis.has(avatarEmoji)) {
-      const firstFree = AVATAR_EMOJIS.find((em) => !takenEmojis.has(em)) || AVATAR_EMOJIS[0];
-      setAvatarEmoji(firstFree);
+    if (takenEmojis.has(avatarEmoji)) {
+      setAvatarEmoji(AVATAR_EMOJIS.find(em => !takenEmojis.has(em)) || '');
     }
   }, [avatarEmoji, takenEmojis]);
 
-  const handlePassphraseSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    const cleanNick = nickname.trim();
-    if (cleanNick.length < 2) {
-      setError('Укажите ваш позывной или имя и фамилию');
+  const authenticate = async (digits: string, request: Record<string, unknown>) => {
+    if (busy) return;
+    if (!/^[0-9]{4}$/.test(digits)) {
+      setError('Введите четыре цифры PIN');
       return;
     }
-    if (nicknameOwner) {
-      setError(`Позывной «${nicknameOwner.nickname}» уже закреплён за другим бойцом. Выберите другой или попросите QR-код аккаунта у Админа.`);
-      return;
-    }
-    const cleanPin = pin.trim();
-    if (!/^\d{4}$/.test(cleanPin)) {
-      setError('Придумайте 4-значный PIN-код для переноса профиля по QR');
-      return;
-    }
-    if (takenEmojis.has(avatarEmoji)) {
-      setError(`Эмодзи ${avatarEmoji} уже занят (${takenEmojis.get(avatarEmoji)}). Выберите свободный.`);
-      return;
-    }
-
-    let nextRole = profile.role;
-    if (pendingInvite && !passphrase.trim()) {
-      nextRole = pendingInvite.role === 'TRUSTED' ? 'TRUSTED' : 'MEMBER';
-    } else {
-      const verdict = verifyAccessPhrase(passphrase);
-      if (verdict === 'INVALID' && !pendingInvite) {
-        setError('Неверная кодовая фраза отряда');
-        return;
-      }
-      if (verdict === 'UNLOCK_ADMIN') nextRole = 'ADMIN';
-      else if (pendingInvite) nextRole = pendingInvite.role === 'TRUSTED' ? 'TRUSTED' : 'MEMBER';
-      else if (profile.role !== 'ADMIN') nextRole = 'MEMBER';
-    }
-
     setBusy(true);
+    setError('');
     try {
-      const pinHash = await hashPin(cleanPin);
-      onUnlock({
-        ...profile,
-        nickname: cleanNick,
-        vkUrl: vkUrl.trim(),
-        avatarEmoji,
-        role: nextRole,
-        repoSlug: pendingInvite?.repoSlug || profile.repoSlug,
-        gasUrl: pendingInvite?.gasUrl || profile.gasUrl,
-        pinHash,
-        unlocked: true,
-        updatedAt: Date.now(),
+      const pinHash = await hashPin(digits);
+      const response = await postGasAction(profile, { ...request, pinHash });
+      const member = normalizeUsersList([response.user])?.[0];
+      if (!response.ok || !response.session || !member || member.isBlocked) {
+        throw Error(response.error || 'Сервер не подтвердил вход. Проверьте версию скрипта Штаба.');
+      }
+      const deviceId = profile.deviceId;
+      await onUnlock({
+        ...profile, ...member, deviceId, pinHash: '', session: response.session,
+        linkedDeviceIds: Array.from(new Set([...member.linkedDeviceIds, deviceId])),
+        gasUrl: ROSTER_URL, unlocked: true, updatedAt: Date.now(),
+        phone: member.phoneEncrypted ? decryptPhoneFromCloud(member.phoneEncrypted) : '',
       });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось войти');
     } finally {
       setBusy(false);
     }
+  };
+
+  const loginByPin = (e: React.FormEvent) => {
+    e.preventDefault();
+    return authenticate(pin, { action: 'pin_login', login: nickname.trim(), activation: activation.trim() });
+  };
+
+  const handlePassphraseSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (nickname.trim().length < 2 || !avatarEmoji || takenEmojis.has(avatarEmoji)) {
+      setError('Укажите позывной и свободный эмодзи');
+      return;
+    }
+    return authenticate(pin, {
+      action: 'register', phrase: passphrase.trim(), invite: pendingInvite?.activation,
+      user: {
+        profileId: profile.profileId, deviceId: profile.deviceId,
+        nickname: nickname.trim(), avatarEmoji, vkUrl: vkUrl.trim(),
+      },
+    });
   };
 
   const handleQrDecoded = (payload: DecodedQrPayload) => {
     setShowScanner(false);
     setError('');
     if (payload.type === 'AVANPOST_INVITE_V1') {
-      const cleanNick = nickname.trim();
-      const cleanPin = pin.trim();
-      if (cleanNick.length < 2 || nicknameOwner || !/^\d{4}$/.test(cleanPin) || takenEmojis.has(avatarEmoji)) {
-        setPendingInvite(payload);
-        setPassphrase('воин живет вечно');
-        setError(
-          nicknameOwner
-            ? `Позывной «${nicknameOwner.nickname}» уже занят. Выберите другой позывной и нажмите «Войти».`
-            : 'QR-приглашение принято! Выберите свободный эмодзи, введите позывной и 4-значный PIN, затем нажмите «Войти».'
-        );
-        return;
-      }
-      setBusy(true);
-      hashPin(cleanPin).then((pinHash) => {
-        onUnlock({
-          ...profile,
-          nickname: cleanNick,
-          vkUrl: vkUrl.trim(),
-          avatarEmoji,
-          role: payload.role === 'TRUSTED' ? 'TRUSTED' : 'MEMBER',
-          repoSlug: payload.repoSlug || profile.repoSlug,
-          gasUrl: payload.gasUrl || profile.gasUrl,
-          pinHash,
-          unlocked: true,
-          updatedAt: Date.now(),
-        });
-        setBusy(false);
-      });
+      setLogin(false);
+      setPendingInvite(payload);
       return;
     }
-
-    if (payload.type === 'AVANPOST_PROFILE_V1') {
-      setPendingTransfer(payload);
-      setTransferPin('');
+    if (!payload.profileId || typeof payload.profileId !== 'string' || typeof payload.nickname !== 'string') {
+      setError('QR-код профиля повреждён');
+      return;
     }
+    setPendingTransfer(payload);
+    setTransferPin('');
   };
 
-  const confirmProfileTransfer = async (e: React.FormEvent) => {
+  const confirmProfileTransfer = (e: React.FormEvent) => {
     e.preventDefault();
     if (!pendingTransfer) return;
-    setError('');
-    const cleanTransferPin = transferPin.trim();
-    if (!/^\d{4}$/.test(cleanTransferPin)) {
-      setError('Введите 4 цифры PIN-кода');
-      return;
-    }
-
-    const isAdminIssued = Boolean(pendingTransfer.adminIssued || !pendingTransfer.pinHash);
-    const candidateHash = await hashPin(cleanTransferPin);
-    if (!isAdminIssued && pendingTransfer.pinHash && candidateHash !== pendingTransfer.pinHash) {
-      setError('Неверный 4-значный PIN от переносимого профиля');
-      return;
-    }
-    const mergedDevices = Array.from(new Set([...(profile.linkedDeviceIds || []), profile.deviceId]));
-    onUnlock({
-      ...profile,
-      profileId: pendingTransfer.profileId,
-      linkedDeviceIds: mergedDevices,
-      nickname: pendingTransfer.nickname,
-      role: pendingTransfer.role,
-      avatarEmoji: pendingTransfer.avatarEmoji || '⚡',
-      vkUrl: pendingTransfer.vkUrl || '',
-      phone: pendingTransfer.phoneEncrypted ? decryptPhoneFromCloud(pendingTransfer.phoneEncrypted) : '',
-      phoneEncrypted: pendingTransfer.phoneEncrypted || '',
-      pinHash: isAdminIssued ? candidateHash : (pendingTransfer.pinHash || candidateHash),
-      gasUrl: pendingTransfer.gasUrl || profile.gasUrl,
-      repoSlug: pendingTransfer.repoSlug || profile.repoSlug,
-      unlocked: true,
-      updatedAt: Date.now(),
+    return authenticate(transferPin, {
+      action: 'pin_login', profileId: pendingTransfer.profileId, activation: pendingTransfer.activation,
     });
   };
 
@@ -229,7 +140,32 @@ export function AuthGateScreen({
           </div>
         </div>
 
-        {pendingTransfer ? (
+        {!pendingTransfer && (
+          <button type="button" className="w-full text-sm text-[#0BFF11]" disabled={busy}
+            onClick={() => { setLogin(!login); setNickname(''); setPendingInvite(null); setError(''); setPin(''); setActivation(''); }}>
+            {login ? 'Создать новый профиль' : 'Уже есть профиль? Войти по PIN'}
+          </button>
+        )}
+        {login && !pendingTransfer ? (
+          <form onSubmit={loginByPin} className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-4">
+            <h2 className="font-bold">Вход по PIN профиля</h2>
+            <input required autoComplete="username" value={nickname} onChange={e => setNickname(e.target.value)}
+              placeholder="Позывной или ID профиля" className="w-full rounded-xl bg-[#151D22] p-3" />
+            <input required type="password" autoComplete="current-password" inputMode="numeric" maxLength={4}
+              value={pin} onChange={e => setPin(e.target.value.replace(/[^0-9]/g, ''))}
+              placeholder="PIN от QR-кода" className="w-full rounded-xl bg-[#151D22] p-3" />
+            {login && (
+              <details>
+                <summary>Первая привязка PIN или сброс</summary>
+                <input type="password" value={activation} onChange={e => setActivation(e.target.value)}
+                  placeholder="Одноразовый код от Штаба" className="w-full rounded-xl bg-[#151D22] p-3" />
+              </details>
+            )}
+            {error && <p role="alert" className="text-sm text-[#FF009D]">{error}</p>}
+            <button disabled={busy || loadingRoster} className="w-full rounded-xl bg-[#0BFF11] p-3 font-bold text-black">Войти</button>
+            <button type="button" disabled={busy} className="w-full text-[#0BFF11]" onClick={() => setShowScanner(true)}>Войти по QR-коду</button>
+          </form>
+        ) : pendingTransfer ? (
           <form
             onSubmit={confirmProfileTransfer}
             className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-4"
@@ -255,8 +191,8 @@ export function AuthGateScreen({
 
             <div>
               <label className="block text-xs font-bold text-[#A7B5BC] mb-1.5">
-                {pendingTransfer.adminIssued || !pendingTransfer.pinHash
-                  ? 'Придумайте 4-значный PIN-код для этого устройства'
+                {pendingTransfer.activation
+                  ? 'Задайте PIN профиля. Он будет действовать на всех устройствах.'
                   : 'Введите ваш 4-значный PIN-код для подтверждения'}
               </label>
               <input
@@ -287,7 +223,7 @@ export function AuthGateScreen({
                 type="submit"
                 className="flex-1 rounded-xl bg-[#0BFF11] py-3 text-sm font-extrabold text-[#070B0D]"
               >
-                {pendingTransfer.adminIssued || !pendingTransfer.pinHash ? 'Активировать' : 'Перенести'}
+                {pendingTransfer.activation ? 'Активировать' : 'Перенести'}
               </button>
             </div>
           </form>
@@ -329,7 +265,7 @@ export function AuthGateScreen({
 
               <div className="grid grid-cols-8 gap-1.5 max-h-36 overflow-y-auto pr-0.5">
                 {AVATAR_EMOJIS.map((em) => {
-                  const owner = takenEmojis.get(em);
+                  const owner = takenEmojis.has(em);
                   const isTaken = Boolean(owner);
                   const isSelected = avatarEmoji === em && !isTaken;
                   return (
@@ -338,13 +274,13 @@ export function AuthGateScreen({
                       type="button"
                       onClick={() => {
                         if (isTaken) {
-                          setEmojiHint(`Эмодзи ${em} уже занят (${owner})`);
+                          setEmojiHint(`Эмодзи ${em} уже занят`);
                           return;
                         }
                         setEmojiHint('');
                         setAvatarEmoji(em);
                       }}
-                      title={isTaken ? `Занято: ${owner}` : 'Свободно'}
+                      title={isTaken ? `Занято` : 'Свободно'}
                       className={`relative h-9 rounded-xl border text-lg flex items-center justify-center transition ${
                         isTaken
                           ? 'border-[#232F36] bg-[#070B0D] opacity-35 cursor-not-allowed'
@@ -369,14 +305,9 @@ export function AuthGateScreen({
                 onChange={(e) => setNickname(e.target.value)}
                 placeholder="Позывной или имя и фамилия *"
                 className={`w-full rounded-xl border bg-[#151D22] px-3.5 py-2.5 text-sm text-white outline-none ${
-                  nicknameOwner ? 'border-[#FF009D]' : 'border-[#232F36] focus:border-[#0BFF11]'
+                  'border-[#232F36] focus:border-[#0BFF11]'
                 }`}
               />
-              {nicknameOwner && (
-                <p className="text-[11px] font-semibold text-[#FF009D] leading-snug">
-                  Позывной «{nicknameOwner.nickname}» уже закреплён за другим бойцом ({nicknameOwner.avatarEmoji}). Выберите свободный позывной или войдите по QR-коду от Админа.
-                </p>
-              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -405,13 +336,14 @@ export function AuthGateScreen({
             </div>
 
             <p className="text-[11px] text-[#A7B5BC] leading-relaxed">
-              PIN-код задаётся один раз и не запрашивается при обычном входе — он нужен только для переноса вашего аккаунта на другое устройство по QR.
+              Сохраните PIN для повторного входа и переноса по QR.
             </p>
 
             <div>
-              <label className="block text-xs font-bold text-[#A7B5BC] mb-1">Кодовая фраза отряда *</label>
+              <label className="block text-xs font-bold text-[#A7B5BC] mb-1">{pendingInvite?.activation ? 'Приглашение принято' : 'Кодовая фраза отряда *'}</label>
               <input
-                type="text"
+                type="password"
+                hidden={!!pendingInvite?.activation}
                 value={passphrase}
                 onChange={(e) => setPassphrase(e.target.value)}
                 placeholder="Введите секретную фразу..."

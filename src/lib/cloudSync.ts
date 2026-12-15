@@ -1,3 +1,4 @@
+import { DEFAULT_ROSTER_URL } from './rosterUrl';
 import {
   IdeaItem,
   PressGuide,
@@ -9,7 +10,7 @@ import {
   UserProfile,
   UserRole,
 } from '../types';
-import { computeEventsForYear, DEFAULT_CLOUD_REPO_SLUG } from '../data/avanpostData';
+import { computeEventsForYear } from '../data/avanpostData';
 import { encryptPhoneForCloud } from './crypto';
 
 export interface CloudManifest {
@@ -26,93 +27,60 @@ export interface CloudManifest {
   }>;
 }
 
-// Fetch via GitHub Contents API with Accept: raw + cache: no-store so we bypass the 5-minute raw.githubusercontent.com CDN cache!
-async function fetchGitHubFileNoCache<T>(repoSlug: string, path: string): Promise<T | null> {
-  const cleanRepo = (repoSlug || DEFAULT_CLOUD_REPO_SLUG).trim();
-  if (!cleanRepo) return null;
-  try {
-    const apiUrl = `https://api.github.com/repos/${cleanRepo}/contents/${path}?ref=main&_t=${Date.now()}`;
-    const resp = await fetch(apiUrl, {
-      cache: 'no-store',
-      headers: {
-        Accept: 'application/vnd.github.raw+json',
-      },
-    });
-    if (resp.ok) {
-      return (await resp.json()) as T;
-    }
-  } catch {
-    // Fallback below
-  }
-  try {
-    const rawUrl = `https://raw.githubusercontent.com/${cleanRepo}/main/${path}?_t=${Date.now()}`;
-    const resp = await fetch(rawUrl, { cache: 'no-store' });
-    if (resp.ok) return (await resp.json()) as T;
-  } catch {
-    // Offline or private repo without GAS
-  }
-  return null;
+export const ROSTER_URL = import.meta.env.VITE_ROSTER_URL || DEFAULT_ROSTER_URL;
+
+interface CloudResponse {
+  ok: boolean;
+  retry?: boolean;
+  avatars?: string[];
+  expired?: boolean;
+  deletedId?: string;
+  session?: string;
+  activation?: string;
+  error?: string;
+  user?: unknown;
+  'manifest.json'?: CloudManifest;
+  'users.json'?: unknown[];
+  'tasks.json'?: unknown[];
+  'songs.json'?: SquadSong[];
+  'guides.json'?: PressGuide[];
+  'ideas.json'?: IdeaItem[];
+  'polls.json'?: SquadPoll[];
 }
 
-export async function fetchAllCloudData(profile: UserProfile): Promise<{
-  ok: boolean;
-  manifest: CloudManifest | null;
-  users: RosterMember[] | null;
-  tasks: SquadTask[] | null;
-  songs: SquadSong[] | null;
-  guides: PressGuide[] | null;
-  ideas: IdeaItem[] | null;
-  polls: SquadPoll[] | null;
-  discoveredGasUrl?: string;
-}> {
-  const gasUrl = (profile.gasUrl || '').trim();
-  if (gasUrl) {
-    try {
-      const sep = gasUrl.includes('?') ? '&' : '?';
-      const resp = await fetch(`${gasUrl}${sep}action=fetch_all&_t=${Date.now()}`, {
-        cache: 'no-store',
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data && data.ok) {
-          return {
-            ok: true,
-            manifest: data['manifest.json'] || null,
-            users: normalizeUsersList(data['users.json']),
-            tasks: normalizeTasksList(data['tasks.json']),
-            songs: Array.isArray(data['songs.json']) ? data['songs.json'] : null,
-            guides: Array.isArray(data['guides.json']) ? data['guides.json'] : null,
-            ideas: Array.isArray(data['ideas.json']) ? data['ideas.json'] : null,
-            polls: Array.isArray(data['polls.json']) ? data['polls.json'] : null,
-          };
-        }
-      }
-    } catch {
-      // Fallback to direct GitHub Contents API below
-    }
+export async function postGasAction(profile: UserProfile, body: Record<string, unknown>): Promise<CloudResponse> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 35000);
+  try {
+    const response = await fetch(ROSTER_URL, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ ...body, actorId: profile.profileId, session: profile.session }),
+    });
+    if (!response.ok) return { ok: false, retry: true, error: 'Ошибка связи со Штабом' };
+    const data = await response.json();
+    if (typeof data?.ok !== 'boolean') throw Error();
+    return data;
+  } catch {
+    return { ok: false, retry: true, error: 'Штаб не подтвердил запрос. Проверьте соединение.' };
+  } finally {
+    clearTimeout(timeout);
   }
+}
 
-  const slug = profile.repoSlug || DEFAULT_CLOUD_REPO_SLUG;
-  const [manifest, rawUsers, rawTasks, songs, guides, ideas, polls] = await Promise.all([
-    fetchGitHubFileNoCache<CloudManifest>(slug, 'manifest.json'),
-    fetchGitHubFileNoCache<unknown[]>(slug, 'users.json'),
-    fetchGitHubFileNoCache<unknown[]>(slug, 'tasks.json'),
-    fetchGitHubFileNoCache<SquadSong[]>(slug, 'songs.json'),
-    fetchGitHubFileNoCache<PressGuide[]>(slug, 'guides.json'),
-    fetchGitHubFileNoCache<IdeaItem[]>(slug, 'ideas.json'),
-    fetchGitHubFileNoCache<SquadPoll[]>(slug, 'polls.json'),
-  ]);
-
+export async function fetchAllCloudData(profile: UserProfile) {
+  const data = await postGasAction(profile, { action: 'fetch_all' });
   return {
-    ok: Boolean(manifest || rawUsers || rawTasks),
-    manifest,
-    users: normalizeUsersList(rawUsers),
-    tasks: normalizeTasksList(rawTasks),
-    songs: Array.isArray(songs) ? songs : null,
-    guides: Array.isArray(guides) ? guides : null,
-    ideas: Array.isArray(ideas) ? ideas : null,
-    polls: Array.isArray(polls) ? polls : null,
-    discoveredGasUrl: manifest?.bridgeWebhookUrl || undefined,
+    ok: data.ok && Array.isArray(data['users.json']),
+    expired: data.expired,
+    manifest: data['manifest.json'] || null,
+    users: normalizeUsersList(data['users.json']),
+    tasks: normalizeTasksList(data['tasks.json']),
+    songs: Array.isArray(data['songs.json']) ? data['songs.json'] : null,
+    guides: Array.isArray(data['guides.json']) ? data['guides.json'] : null,
+    ideas: Array.isArray(data['ideas.json']) ? data['ideas.json'] : null,
+    polls: Array.isArray(data['polls.json']) ? data['polls.json'] : null,
   };
 }
 
@@ -123,27 +91,33 @@ function mapRole(raw: unknown): UserRole {
   return 'MEMBER';
 }
 
-function normalizeUsersList(raw: unknown): RosterMember[] | null {
+export function normalizeUsersList(raw: unknown): RosterMember[] | null {
   if (!Array.isArray(raw)) return null;
-  const byProfileOrNick = new Map<string, RosterMember>();
+  const byProfile = new Map<string, RosterMember>();
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
     const nickname = String(obj.nickname || '').trim();
     if (!nickname) continue;
-    const profileId = String(obj.profileId || obj.deviceId || nickname.toLowerCase());
+    const profileId = String(obj.profileId || obj.deviceId || '');
+    if (!profileId) continue;
     const deviceId = String(obj.deviceId || profileId);
     const linked = Array.isArray(obj.linkedDeviceIds)
       ? obj.linkedDeviceIds.map((d) => String(d))
       : [deviceId];
-    const dedupeKey = String(obj.profileId || nickname.toLowerCase());
-    const existing = byProfileOrNick.get(dedupeKey);
+    const dedupeKey = profileId;
+    const existing = byProfile.get(dedupeKey);
+    if (existing && existing.lastSeenMillis > (Number(obj.lastSeenMillis) || 0)) {
+      existing.linkedDeviceIds = Array.from(new Set([...existing.linkedDeviceIds, ...linked, deviceId]));
+      existing.isBlocked = existing.isBlocked || Boolean(obj.isBlocked);
+      continue;
+    }
     const nextEntry: RosterMember = {
       profileId,
       deviceId,
       linkedDeviceIds: existing
         ? Array.from(new Set([...existing.linkedDeviceIds, ...linked, deviceId]))
-        : linked,
+        : Array.from(new Set([...linked, deviceId])),
       nickname,
       role: mapRole(obj.role),
       avatarEmoji: String(obj.avatarEmoji || '⚡'),
@@ -154,12 +128,12 @@ function normalizeUsersList(raw: unknown): RosterMember[] | null {
         : typeof obj.phone === 'string'
         ? encryptPhoneForCloud(obj.phone)
         : existing?.phoneEncrypted,
-      isBlocked: Boolean(obj.isBlocked),
+      isBlocked: Boolean(obj.isBlocked || existing?.isBlocked),
       lastSeenMillis: Math.max(Number(obj.lastSeenMillis) || 0, existing?.lastSeenMillis || 0),
     };
-    byProfileOrNick.set(dedupeKey, nextEntry);
+    byProfile.set(dedupeKey, nextEntry);
   }
-  return Array.from(byProfileOrNick.values()).sort((a, b) => b.lastSeenMillis - a.lastSeenMillis);
+  return Array.from(byProfile.values()).sort((a, b) => b.lastSeenMillis - a.lastSeenMillis);
 }
 
 function normalizeTasksList(raw: unknown): SquadTask[] | null {
@@ -196,33 +170,11 @@ function normalizeTasksList(raw: unknown): SquadTask[] | null {
   return list.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
 }
 
-export async function postGasAction(gasUrl: string, body: Record<string, unknown>): Promise<{ ok: boolean; error?: string; postId?: number }> {
-  const cleanUrl = (gasUrl || '').trim();
-  if (!cleanUrl) return { ok: false, error: 'URL Google Apps Script не указан' };
-  try {
-    const resp = await fetch(cleanUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(body),
-    });
-    if (!resp.ok) {
-      return { ok: false, error: `HTTP ${resp.status}` };
-    }
-    try {
-      const json = await resp.json();
-      return { ok: json.ok !== false, error: json.error, postId: json.postId };
-    } catch {
-      return { ok: true };
-    }
-  } catch (err: unknown) {
-    return { ok: false, error: err instanceof Error ? err.message : 'Сетевая ошибка GAS' };
-  }
-}
-
-export async function pushUserPresence(profile: UserProfile): Promise<boolean> {
+export async function pushUserPresence(profile: UserProfile, presenceOnly = false): Promise<boolean> {
   if (!profile.gasUrl || !profile.nickname) return false;
-  const res = await postGasAction(profile.gasUrl, {
+  const res = await postGasAction(profile, {
     action: 'ping_user',
+    presenceOnly,
     user: {
       profileId: profile.profileId,
       deviceId: profile.deviceId,

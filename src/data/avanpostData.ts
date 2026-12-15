@@ -414,9 +414,9 @@ export const DEFAULT_GUIDES: PressGuide[] = [
   },
   {
     id: 'guide_2',
-    title: '2. ИИ-редакция, Отрядные треки и Отложка ВК',
+    title: '2. ИИ-редакция и отрядные треки',
     category: 'Тексты и ВК',
-    body: '• После экспорта картинки нажми «Текст в ИИ» — нейросеть увидит само фото и напишет пост.\n• Кнопка «Копировать» берёт только чистый текст поста без блока песен.\n• Кнопка «В отложку ВК» сразу отправляет фото и текст в отложенные записи группы.',
+    body: '• После экспорта картинки нажми «Текст в ИИ» — нейросеть увидит само фото и напишет пост.\n• Кнопка «Копировать» берёт только чистый текст поста без блока песен.',
     author: 'Пресс-центр',
     readByNicknames: [],
     likedByNicknames: [],
@@ -559,25 +559,6 @@ export function computeEventsForYear(year: number): SquadCalendarEvent[] {
   );
 }
 
-export function normalizePassphrase(input: string): string {
-  return String(input || '')
-    .normalize('NFC')
-    .replace(/[ёЁ]/g, 'е')
-    .toLowerCase()
-    .replace(/[^a-zа-я0-9]/gi, '');
-}
-
-export function verifyAccessPhrase(input: string): 'UNLOCK_ADMIN' | 'UNLOCK_MEMBER' | 'INVALID' {
-  const trimmed = String(input || '').trim();
-  if (trimmed === 'Ебалуга2025' || trimmed.toLowerCase() === 'ебалуга2025') {
-    return 'UNLOCK_ADMIN';
-  }
-  if (normalizePassphrase(input) === 'воинживетвечно') {
-    return 'UNLOCK_MEMBER';
-  }
-  return 'INVALID';
-}
-
 export function buildCombinedPromptRequest(params: {
   postType: string;
   whatHappened: string;
@@ -599,169 +580,4 @@ export function buildCombinedPromptRequest(params: {
   return `${AVANPOST_PROMPTS.FULL_POST_PROMPT}\n\n${lines.join('\n')}${songBlock}`;
 }
 
-export const GOOGLE_APPS_SCRIPT_FULL_TEMPLATE = `// 1. Откройте script.google.com -> Ваш проект
-// 2. В настройках проекта (Шестерёнка -> Свойства скрипта) добавьте переменные:
-//    GITHUB_REPO  = DimDim1342/avanpost-hub
-//    GITHUB_TOKEN = ваш_токен_GitHub (только здесь, на сервере Google!)
-//    VK_TOKEN     = пользовательский токен редактора ВК (права: wall,photos,offline)
-//    VK_GROUP_ID  = ID группы ВК со знаком минус (например -123456789)
-// 3. Нажмите "Развернуть" -> "Новое развертывание" -> "Веб-приложение" (Доступ: Все)
-
-function doGet(e) {
-  var props = PropertiesService.getScriptProperties();
-  var repo = props.getProperty("GITHUB_REPO");
-  var token = props.getProperty("GITHUB_TOKEN");
-  var files = ["manifest.json", "users.json", "tasks.json", "songs.json", "guides.json", "ideas.json", "polls.json"];
-  var out = { ok: true };
-  files.forEach(function(path) {
-    out[path] = readGitHubJson_(repo, token, path);
-  });
-  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
-}
-
-function doPost(e) {
-  var lock = LockService.getScriptLock();
-  lock.waitLock(12000);
-  try {
-    var data = JSON.parse((e && e.postData && e.postData.contents) || "{}");
-    var action = data.action || "";
-    var props = PropertiesService.getScriptProperties();
-    var repo = props.getProperty("GITHUB_REPO");
-    var token = props.getProperty("GITHUB_TOKEN");
-
-    if (action === "ping_user" && data.user) {
-      updateJsonList_(repo, token, "users.json", function(list) {
-        var u = data.user;
-        var idx = list.findIndex(function(item) {
-          return item.profileId === u.profileId || item.deviceId === u.deviceId;
-        });
-        if (idx >= 0) {
-          u.role = list[idx].role || u.role;
-          u.isBlocked = !!list[idx].isBlocked;
-          list[idx] = u;
-        } else {
-          list.unshift(u);
-        }
-        return list;
-      });
-    } else if (action === "users_replace" && Array.isArray(data.users)) {
-      writeGitHubJson_(repo, token, "users.json", data.users, "Update users roster");
-    } else if (action === "task_update" && data.task) {
-      updateJsonList_(repo, token, "tasks.json", function(list) {
-        var idx = list.findIndex(function(t) { return t.id === data.task.id; });
-        if (idx >= 0) list[idx] = data.task;
-        else list.unshift(data.task);
-        return list;
-      });
-    } else if (action === "task_delete" && data.taskId) {
-      updateJsonList_(repo, token, "tasks.json", function(list) {
-        return list.filter(function(t) { return t.id !== data.taskId; });
-      });
-    } else if (action === "songs_replace" && Array.isArray(data.songs)) {
-      writeGitHubJson_(repo, token, "songs.json", data.songs, "Update songs.json");
-    } else if (action === "guides_replace" && Array.isArray(data.guides)) {
-      writeGitHubJson_(repo, token, "guides.json", data.guides, "Update guides.json");
-    } else if (action === "ideas_replace" && Array.isArray(data.ideas)) {
-      writeGitHubJson_(repo, token, "ideas.json", data.ideas, "Update ideas.json");
-    } else if (action === "polls_replace" && Array.isArray(data.polls)) {
-      writeGitHubJson_(repo, token, "polls.json", data.polls, "Update polls.json");
-    } else if (action === "announcement_push" && data.announcement) {
-      var manifest = readGitHubJson_(repo, token, "manifest.json") || {};
-      var existingAnn = Array.isArray(manifest.announcements) ? manifest.announcements : [];
-      existingAnn.unshift(data.announcement);
-      manifest.announcements = existingAnn.slice(0, 30);
-      writeGitHubJson_(repo, token, "manifest.json", manifest, "Push announcement");
-    } else if (action === "publish_vk_deferred") {
-      var vkRes = publishToVkDeferred_(props, data.text || "", data.imageBase64 || "", data.author || "");
-      return ContentService.createTextOutput(JSON.stringify(vkRes)).setMimeType(ContentService.MimeType.JSON);
-    }
-
-    return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
-  } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-function publishToVkDeferred_(props, postText, imageBase64, author) {
-  var vkToken = props.getProperty("VK_TOKEN");
-  var groupIdRaw = props.getProperty("VK_GROUP_ID"); // например -123456789
-  if (!vkToken || !groupIdRaw) {
-    return { ok: false, error: "Не заданы VK_TOKEN или VK_GROUP_ID в свойствах Google Script" };
-  }
-  var absGroupId = String(groupIdRaw).replace("-", "");
-  var attachments = "";
-
-  if (imageBase64) {
-    var cleanB64 = imageBase64.replace(/^data:image\\/[a-zA-Z+]+;base64,/, "");
-    var uploadUrlResp = UrlFetchApp.fetch("https://api.vk.com/method/photos.getWallUploadServer?group_id=" + absGroupId + "&v=5.131&access_token=" + encodeURIComponent(vkToken));
-    var uploadServer = JSON.parse(uploadUrlResp.getContentText()).response;
-    var blob = Utilities.newBlob(Utilities.base64Decode(cleanB64), "image/jpeg", "avanpost.jpg");
-    var upResp = UrlFetchApp.fetch(uploadServer.upload_url, { method: "post", payload: { photo: blob } });
-    var upData = JSON.parse(upResp.getContentText());
-    var saveResp = UrlFetchApp.fetch("https://api.vk.com/method/photos.saveWallPhoto", {
-      method: "post",
-      payload: {
-        group_id: absGroupId,
-        photo: upData.photo,
-        server: upData.server,
-        hash: upData.hash,
-        v: "5.131",
-        access_token: vkToken
-      }
-    });
-    var saved = JSON.parse(saveResp.getContentText()).response[0];
-    attachments = "photo" + saved.owner_id + "_" + saved.id;
-  }
-
-  var publishDate = Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60; // +30 дней (в отложку)
-  var fullMessage = postText + (author ? "\\n\\n[Черновик • " + author + "]" : "");
-  var postResp = UrlFetchApp.fetch("https://api.vk.com/method/wall.post", {
-    method: "post",
-    payload: {
-      owner_id: groupIdRaw,
-      from_group: "1",
-      message: fullMessage,
-      attachments: attachments,
-      publish_date: String(publishDate),
-      v: "5.131",
-      access_token: vkToken
-    }
-  });
-  var postJson = JSON.parse(postResp.getContentText());
-  if (postJson.error) return { ok: false, error: postJson.error.error_msg };
-  return { ok: true, postId: postJson.response.post_id };
-}
-
-function readGitHubJson_(repo, token, path) {
-  var url = "https://api.github.com/repos/" + repo + "/contents/" + path;
-  var resp = UrlFetchApp.fetch(url, {
-    headers: { "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json" },
-    muteHttpExceptions: true
-  });
-  if (resp.getResponseCode() !== 200) return null;
-  var body = JSON.parse(resp.getContentText());
-  var decoded = Utilities.newBlob(Utilities.base64Decode(body.content.replace(/\\n/g, ""))).getDataAsString("UTF-8");
-  return JSON.parse(decoded || "null");
-}
-
-function writeGitHubJson_(repo, token, path, data, msg) {
-  var url = "https://api.github.com/repos/" + repo + "/contents/" + path;
-  var headers = { "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json" };
-  var resp = UrlFetchApp.fetch(url, { headers: headers, muteHttpExceptions: true });
-  var sha = resp.getResponseCode() === 200 ? JSON.parse(resp.getContentText()).sha : null;
-  var payload = {
-    message: msg || ("Avanpost update " + path),
-    content: Utilities.base64Encode(JSON.stringify(data, null, 2), Utilities.Charset.UTF_8)
-  };
-  if (sha) payload.sha = sha;
-  UrlFetchApp.fetch(url, { method: "put", contentType: "application/json", headers: headers, payload: JSON.stringify(payload) });
-}
-
-function updateJsonList_(repo, token, path, mutator) {
-  var current = readGitHubJson_(repo, token, path);
-  var list = Array.isArray(current) ? current : [];
-  var nextList = mutator(list);
-  writeGitHubJson_(repo, token, path, nextList, "Avanpost bridge update " + path);
-}`;
+export { default as GOOGLE_APPS_SCRIPT_FULL_TEMPLATE } from '../../Code.gs?raw';

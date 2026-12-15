@@ -1,0 +1,331 @@
+// Обновите существующее развёртывание через «Управление развертываниями».
+// Свойства скрипта: GITHUB_REPO, GITHUB_TOKEN и JOIN_PHRASE для регистрации.
+// Первый вход администратора: создайте activate:<profileId> со случайным
+// одноразовым кодом от 20 символов и введите его вместе с PIN в форме входа.
+
+function json_(value) {
+  return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function identity_(user) {
+  return String(user.profileId || user.deviceId || "").trim();
+}
+
+function ids_(user) {
+  return Array.from(new Set([identity_(user), user.deviceId].concat(user.linkedDeviceIds || [])
+    .map(function(id) { return String(id || "").trim(); }).filter(Boolean)));
+}
+
+function removed_(user, deleted) {
+  return ids_(user).some(function(id) { return deleted.includes(id); });
+}
+
+function roster_(users) {
+  var byId = new Map();
+  users.forEach(function(user) {
+    var id = identity_(user);
+    if (!id) return;
+    var old = byId.get(id);
+    var latest = old && old.lastSeenMillis > user.lastSeenMillis ? old : user;
+    var entry = Object.assign({}, latest, {profileId:id, isBlocked:!!(user.isBlocked || (old && old.isBlocked))});
+    entry.linkedDeviceIds = Array.from(new Set(ids_(user).concat(old ? ids_(old) : [])))
+      .filter(function(device) { return device !== id || device === entry.deviceId; });
+    delete entry.pinHash;
+    delete entry.phone;
+    delete entry.session;
+    byId.set(id, entry);
+  });
+  return Array.from(byId.values());
+}
+
+function doGet() {
+  return json_({ok:true, apiVersion:3});
+}
+
+function sessionSignature_(props, id, expires, pin) {
+  var version = props.getProperty("sessionVersion:" + id) || "";
+  return digest_(props, id, "session:" + expires + ":" + version + ":" + pin);
+}
+
+function session_(props, id) {
+  var expires = Date.now() + 90 * 86400000;
+  var pin = props.getProperty("pin:" + id);
+  return expires + "." + sessionSignature_(props, id, expires, pin);
+}
+
+function validSession_(props, user, session) {
+  if (!user || user.isBlocked || !session) return false;
+  var id = identity_(user);
+  var pin = props.getProperty("pin:" + id);
+  var parts = String(session).split(".");
+  return !!pin && parts.length === 2 && Number(parts[0]) > Date.now() &&
+    parts[1] === sessionSignature_(props, id, parts[0], pin);
+}
+
+function login_(props, users, data) {
+  var key = String(data.login || data.profileId || "").trim();
+  var user = users.find(function(u) { return identity_(u) === key; });
+  if (!user) {
+    var matches = users.filter(function(u) { return u.nickname.trim().toLowerCase() === key.toLowerCase(); });
+    if (matches.length > 1) throw Error("Несколько профилей с этим позывным. Укажите ID или запросите QR у Штаба.");
+    user = matches[0];
+  }
+  var denied = "Вход не подтверждён. Проверьте PIN или запросите QR привязки у Штаба.";
+  if (!user || user.isBlocked || !/^[a-f0-9]{64}$/.test(data.pinHash)) throw Error(denied);
+  var id = identity_(user);
+  var now = Date.now();
+  var attempts = JSON.parse(props.getProperty("attempts:" + id) || "{}");
+  if (attempts.until > now && attempts.count >= 5) throw Error("Повторите вход через 15 минут");
+  if (!attempts.until || attempts.until <= now) attempts = { count: 0, until: now + 900000 };
+  var digest = digest_(props, id, data.pinHash);
+  var activation = props.getProperty("activate:" + id);
+  var deadline = Number(props.getProperty("expires:" + id));
+  if (activation && activation.length >= 20 && data.activation === activation && (!deadline || deadline > now)) {
+    props.setProperty("sessionVersion:" + id, Utilities.getUuid());
+    props.setProperty("pin:" + id, digest);
+    props.deleteProperty("activate:" + id);
+    props.deleteProperty("expires:" + id);
+  } else if (data.activation || props.getProperty("pin:" + id) !== digest) {
+    attempts.count++;
+    props.setProperty("attempts:" + id, JSON.stringify(attempts));
+    throw Error(denied);
+  }
+  if (data.newPinHash && /^[a-f0-9]{64}$/.test(data.newPinHash)) {
+    props.setProperty("sessionVersion:" + id, Utilities.getUuid());
+    props.setProperty("pin:" + id, digest_(props, id, data.newPinHash));
+  }
+  props.deleteProperty("attempts:" + id);
+  return json_({ok:true, user:user, session:session_(props, id)});
+}
+
+function digest_(props, id, hash) {
+  var secret = props.getProperty("PIN_SECRET");
+  if (!secret) {
+    secret = Utilities.getUuid() + Utilities.getUuid();
+    props.setProperty("PIN_SECRET", secret);
+  }
+  return Utilities.base64Encode(Utilities.computeHmacSha256Signature(id + ":" + hash, secret));
+}
+
+function issueActivation_(props, id) {
+  var code = Utilities.getUuid();
+  props.setProperty("activate:" + id, code);
+  props.setProperty("expires:" + id, String(Date.now() + 15 * 60000));
+  return json_({ok:true, activation:code});
+}
+
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(12000)) return json_({ok:false, retry:true, error:"Штаб занят. Повторите запрос."});
+  try {
+    revisions_ = Object.create(null);
+    var data = JSON.parse(e.postData.contents);
+    var action = data.action;
+    var props = PropertiesService.getScriptProperties();
+    var repo = props.getProperty("GITHUB_REPO");
+    var token = props.getProperty("GITHUB_TOKEN");
+    var deleted = readGitHubJson_(repo, token, "deleted_users.json") || [];
+    var raw = readGitHubJson_(repo, token, "users.json");
+    if (!Array.isArray(raw) || !Array.isArray(deleted)) throw Error("Состав недоступен");
+    var all = roster_(raw);
+    var users = all.filter(function(u) { return !removed_(u, deleted); });
+    var id = String(data.profileId || "");
+    var target = users.find(function(u) { return identity_(u) === id; });
+    if (action === "avatars") return json_({ok:true, avatars:users.map(function(u) { return u.avatarEmoji; }).filter(Boolean)});
+    if (action === "pin_login") return login_(props, users, data);
+
+    var actor = users.find(function(u) { return identity_(u) === data.actorId; });
+    var admin = actor && ["MASTER","ADMIN"].includes(actor.role);
+    if (action !== "register" && !validSession_(props, actor, data.session)) {
+      return json_({ok:false, expired:true, error:"Войдите по PIN или QR-коду Штаба"});
+    }
+    if (action === "verify_session") return json_({ok:true, verified:true});
+    if (action === "fetch_all") {
+      var out = {ok:true, "users.json":users, "deleted_users.json":deleted};
+      ["manifest.json","tasks.json","songs.json","guides.json","ideas.json","polls.json"].forEach(function(path) {
+        out[path] = readGitHubJson_(repo, token, path);
+      });
+      return json_(out);
+    }
+    if (["user_delete","issue_activation","user_update","preset","invite"].includes(action) && !admin) {
+      throw Error("Требуются права администратора");
+    }
+    if (action === "invite") {
+      var invite = Utilities.getUuid();
+      props.setProperty("invite", invite);
+      props.setProperty("inviteUntil", String(Date.now() + 900000));
+      return json_({ok:true, activation:invite});
+    }
+    if (action === "issue_activation") {
+      if (!target || target.isBlocked) throw Error("Профиль недоступен");
+      return issueActivation_(props, id);
+    }
+    if (action === "delete_self") {
+      id = data.actorId;
+      login_(props, users, {profileId:id, pinHash:data.pinHash});
+    }
+    if (action === "user_delete" || action === "delete_self") {
+      if (!id || (action === "user_delete" && id === data.actorId)) throw Error("Выберите другой профиль");
+      var victim = all.find(function(u) { return identity_(u) === id; });
+      if (!victim && !deleted.includes(id)) throw Error("Профиль не найден");
+      if (victim) {
+        var others = users.filter(function(u) { return identity_(u) !== id; });
+        if (["MASTER","ADMIN"].includes(victim.role) && !others.some(function(u) {
+          return !u.isBlocked && ["MASTER","ADMIN"].includes(u.role);
+        })) throw Error("Сначала назначьте другого администратора");
+        var removed = ids_(victim).filter(function(key) {
+          return !others.some(function(u) { return ids_(u).includes(key); });
+        });
+        if (!removed.includes(id)) throw Error("ID связан с другим профилем. Сверьте состав.");
+        var updated = Array.from(new Set(deleted.concat(removed)));
+        writeGitHubJson_(repo, token, "deleted_users.json", updated, "Revoke profile");
+        writeGitHubJson_(repo, token, "users.json", others, "Remove roster member");
+      }
+      ["pin:", "activate:", "attempts:", "expires:", "sessionVersion:"].forEach(function(prefix) { props.deleteProperty(prefix + id); });
+      return json_({ok:true, deleted:true, deletedId:id});
+    }
+    if (action === "user_update") {
+      if (!target || id === data.actorId) throw Error("Выберите другой профиль");
+      if (["MEMBER","TRUSTED","ADMIN"].includes(data.patch.role)) target.role = data.patch.role;
+      if (typeof data.patch.isBlocked === "boolean") {
+        target.isBlocked = data.patch.isBlocked;
+        if (target.isBlocked) props.setProperty("sessionVersion:" + id, Utilities.getUuid());
+      }
+      writeGitHubJson_(repo, token, "users.json", users, "Update member permissions");
+      return json_({ok:true, user:target});
+    }
+    if (["register","preset","ping_user"].includes(action)) {
+      var input = data.user;
+      var uid = identity_(input);
+      var nick = String(input.nickname || "").trim();
+      var creating = action !== "ping_user";
+      if (!/^[\w-]{1,128}$/.test(uid) || !input.deviceId || nick.length < 2) throw Error("Проверьте данные профиля");
+      if (removed_({profileId:uid,deviceId:input.deviceId}, deleted)) throw Error("Профиль удалён");
+      if (creating && users.some(function(u) { return identity_(u) === uid; })) throw Error("Профиль уже существует. Войдите по PIN.");
+      if (!creating && uid !== data.actorId) throw Error("Профиль не совпадает");
+      if (users.some(function(u) {
+        return identity_(u) !== uid && (ids_(u).includes(input.deviceId) || ids_(u).includes(uid) ||
+          ((creating || (!data.presenceOnly && nick !== actor.nickname)) && u.nickname.trim().toLowerCase() === nick.toLowerCase()));
+      })) throw Error("Позывной или устройство уже заняты. Войдите по PIN.");
+      if (creating && input.avatarEmoji && users.some(function(u) { return u.avatarEmoji === input.avatarEmoji; })) {
+        throw Error("Эмодзи уже занят. Обновите список.");
+      }
+      if (action === "register") {
+        var phrase = props.getProperty("JOIN_PHRASE");
+        var invited = data.invite && data.invite === props.getProperty("invite") && Number(props.getProperty("inviteUntil")) > Date.now();
+        if (!invited && (!phrase || data.phrase !== phrase)) throw Error("Проверьте кодовую фразу или приглашение");
+        if (!/^[a-f0-9]{64}$/.test(data.pinHash)) throw Error("Введите PIN");
+      }
+      var member = creating ? {profileId:uid, role:"MEMBER", isBlocked:false} : actor;
+      if (action === "preset" && ["ADMIN","TRUSTED"].includes(input.role)) member.role = input.role;
+      member.linkedDeviceIds = Array.from(new Set((member.linkedDeviceIds || []).concat(input.deviceId)));
+      member.deviceId = input.deviceId;
+      if (!creating && data.presenceOnly) {
+        member.lastSeenMillis = Date.now();
+        writeGitHubJson_(repo, token, "users.json", users, "Link profile device");
+        return json_({ok:true});
+      }
+      member.nickname = nick;
+      member.lastSeenMillis = Date.now();
+      ["avatarEmoji","avatarPhotoDataUrl","vkUrl","phoneEncrypted"].forEach(function(field) {
+        if (typeof input[field] === "string") member[field] = input[field];
+      });
+      if (creating) users.unshift(member);
+      writeGitHubJson_(repo, token, "users.json", users, "Save profile");
+      if (action === "preset") return issueActivation_(props, uid);
+      if (action === "register") {
+        props.setProperty("pin:" + uid, digest_(props, uid, data.pinHash));
+        if (invited) props.deleteProperty("invite");
+        return json_({ok:true, user:member, session:session_(props, uid)});
+      }
+      return json_({ok:true, user:member});
+    }
+    if (["songs_replace","guides_replace","announcement_push"].includes(action) && !admin && actor.role !== "TRUSTED") {
+      throw Error("Недостаточно прав");
+    }
+    if (action === "task_update" && data.task) {
+      updateJsonList_(repo, token, "tasks.json", function(list) {
+        var idx = list.findIndex(function(t) { return t.id === data.task.id; });
+        if (idx >= 0) list[idx] = data.task;
+        else list.unshift(data.task);
+        return list;
+      });
+    } else if (action === "task_delete" && data.taskId) {
+      updateJsonList_(repo, token, "tasks.json", function(list) {
+        return list.filter(function(t) { return t.id !== data.taskId; });
+      });
+    } else if (action === "songs_replace" && Array.isArray(data.songs)) {
+      writeGitHubJson_(repo, token, "songs.json", data.songs, "Update songs.json");
+    } else if (action === "guides_replace" && Array.isArray(data.guides)) {
+      writeGitHubJson_(repo, token, "guides.json", data.guides, "Update guides.json");
+    } else if (action === "ideas_replace" && Array.isArray(data.ideas)) {
+      writeGitHubJson_(repo, token, "ideas.json", data.ideas, "Update ideas.json");
+    } else if (action === "polls_replace" && Array.isArray(data.polls)) {
+      writeGitHubJson_(repo, token, "polls.json", data.polls, "Update polls.json");
+    } else if (action === "announcement_push" && data.announcement) {
+      var manifest = readGitHubJson_(repo, token, "manifest.json") || {};
+      var existingAnn = Array.isArray(manifest.announcements) ? manifest.announcements : [];
+      existingAnn = existingAnn.filter(function(item) { return item.id !== data.announcement.id; });
+      existingAnn.unshift(data.announcement);
+      manifest.announcements = existingAnn.slice(0, 30);
+      writeGitHubJson_(repo, token, "manifest.json", manifest, "Push announcement");
+    } else {
+      throw Error("Неизвестная операция");
+    }
+
+    return json_({ok:true});
+  } catch (err) {
+    return json_({
+      ok:false, retry:!!err.retry,
+      error:err.retry ? "Ошибка записи или чтения GitHub. Повторите синхронизацию." : String(err.message || err)
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+
+// Use the revision actually read by the current request for conditional updates.
+var revisions_ = Object.create(null);
+
+function readGitHubJson_(repo, token, path) {
+  var url = "https://api.github.com/repos/" + repo + "/contents/" + path;
+  var resp = UrlFetchApp.fetch(url, {
+    headers: { "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json" },
+    muteHttpExceptions: true
+  });
+  if (resp.getResponseCode() === 404) {
+    revisions_[path] = null;
+    return null;
+  }
+  if (resp.getResponseCode() !== 200) throw Object.assign(Error("Ошибка чтения"), {retry:true});
+  var body = JSON.parse(resp.getContentText());
+  revisions_[path] = body.sha;
+  var decoded = Utilities.newBlob(Utilities.base64Decode(body.content.replace(/\n/g, ""))).getDataAsString("UTF-8");
+  return JSON.parse(decoded || "null");
+}
+
+function writeGitHubJson_(repo, token, path, data, msg) {
+  var url = "https://api.github.com/repos/" + repo + "/contents/" + path;
+  var headers = { "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json" };
+  if (!(path in revisions_)) readGitHubJson_(repo, token, path);
+  var sha = revisions_[path];
+  var payload = {
+    message: msg || ("Avanpost update " + path),
+    content: Utilities.base64Encode(JSON.stringify(data, null, 2), Utilities.Charset.UTF_8)
+  };
+  if (sha) payload.sha = sha;
+  var result = UrlFetchApp.fetch(url, {
+    method: "put", contentType: "application/json", headers: headers,
+    payload: JSON.stringify(payload), muteHttpExceptions: true
+  });
+  if (![200,201].includes(result.getResponseCode())) throw Object.assign(Error("Ошибка записи"), {retry:true});
+}
+
+function updateJsonList_(repo, token, path, mutator) {
+  var current = readGitHubJson_(repo, token, path);
+  if (current !== null && !Array.isArray(current)) throw Error("Некорректный формат данных");
+  var list = Array.isArray(current) ? current : [];
+  var nextList = mutator(list);
+  writeGitHubJson_(repo, token, path, nextList, "Avanpost bridge update " + path);
+}

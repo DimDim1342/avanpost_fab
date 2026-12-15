@@ -359,7 +359,7 @@ export function TasksHubScreen({
               {filteredTasks.map((task) => {
                 const isMine =
                   task.assigneeProfileId === profile.profileId ||
-                  (task.assigneeNickname && task.assigneeNickname === profile.nickname);
+                  (!task.assigneeProfileId && task.assigneeNickname && task.assigneeNickname === profile.nickname);
                 const isCal = task.origin === 'CALENDAR';
                 const isHighlighted = highlightedTaskId === task.id;
 
@@ -770,9 +770,9 @@ export function TasksHubScreen({
                   (t) =>
                     t.status !== 'Готово' &&
                     (t.assigneeProfileId === member.profileId ||
-                      (t.assigneeNickname && t.assigneeNickname === member.nickname))
+                      (!t.assigneeProfileId && t.assigneeNickname && t.assigneeNickname === member.nickname))
                 );
-                const isSelf = member.profileId === profile.profileId || member.nickname === profile.nickname;
+                const isSelf = member.profileId === profile.profileId;
                 const deviceCount = Math.max(1, member.linkedDeviceIds?.length || 1);
 
                 return (
@@ -1074,7 +1074,7 @@ export function TasksHubScreen({
                 onClick={() => {
                   onUpdateRosterMember(confirmAdminTarget.profileId, { role: 'ADMIN' });
                   setConfirmAdminTarget(null);
-                  onShowToast(`Права Админа выданы: ${confirmAdminTarget.nickname}`);
+
                 }}
                 className="flex-1 rounded-xl bg-[#FF009D] py-2.5 text-xs font-extrabold text-white"
               >

@@ -168,6 +168,7 @@ export async function listSyncQueue(): Promise<SyncQueueItem[]> {
 export async function enqueueSyncItem(item: Omit<SyncQueueItem, 'id' | 'status' | 'createdAtMs'>): Promise<SyncQueueItem> {
   const entry: SyncQueueItem = {
     id: `sync_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    ownerId: item.ownerId,
     kind: item.kind,
     label: item.label,
     payload: item.payload,
@@ -311,7 +312,8 @@ export async function bootstrapProfile(): Promise<{
     profile = { ...profile, ...webProfile, role: mapLegacyRole(webProfile.role) };
   }
 
-  if (!profile.profileId) profile.profileId = generateId('prof');
+  if (!webProfile && nativeProfile?.deviceId && !nativeProfile.profileId) profile.profileId = nativeProfile.deviceId;
+  if (!profile.profileId) profile.profileId = profile.deviceId || generateId('prof');
   if (!profile.deviceId) profile.deviceId = generateId('dev');
   if (!Array.isArray(profile.linkedDeviceIds) || !profile.linkedDeviceIds.length) {
     profile.linkedDeviceIds = [profile.deviceId];
@@ -336,6 +338,8 @@ export async function persistProfile(profile: UserProfile): Promise<UserProfile>
       const nativeRole = clean.role === 'ADMIN' ? 'MASTER' : clean.role;
       bridge.saveProfile(
         JSON.stringify({
+          profileId: clean.profileId,
+          linkedDeviceIds: clean.linkedDeviceIds,
           nickname: clean.nickname,
           deviceId: clean.deviceId,
           role: nativeRole,

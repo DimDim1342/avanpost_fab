@@ -9,7 +9,6 @@ import {
   Palette,
   RotateCw,
   Save,
-  Send,
   Share2,
   Sparkles,
   Trash2,
@@ -23,8 +22,7 @@ import {
   fileToDataUrl,
   renderCollageToCanvas,
 } from '../lib/canvasEditor';
-import { postGasAction } from '../lib/cloudSync';
-import { EditorState, TextOverlay, UserProfile } from '../types';
+import { EditorState, TextOverlay } from '../types';
 
 const TONE_PRESETS: Array<{ id: string; label: string; b: number; c: number; s: number }> = [
   { id: 'NONE', label: 'Оригинал', b: 0, c: 1, s: 1 },
@@ -37,7 +35,6 @@ export function CollageEditor({
   editorState,
   isLiteMode,
   defaultExportFormat,
-  profile,
   onChangeState,
   onSaveProject,
   onBack,
@@ -47,7 +44,6 @@ export function CollageEditor({
   editorState: EditorState;
   isLiteMode: boolean;
   defaultExportFormat: 'JPEG_PHOTO' | 'PNG_FILE';
-  profile: UserProfile;
   onChangeState: React.Dispatch<React.SetStateAction<EditorState | null>>;
   onSaveProject: (state: EditorState) => void;
   onBack: () => void;
@@ -72,7 +68,6 @@ export function CollageEditor({
   const [exportFormat, setExportFormat] = useState<'JPEG_PHOTO' | 'PNG_FILE'>(defaultExportFormat);
   const [exportSlides, setExportSlides] = useState<Array<{ blob: Blob | null; dataUrl: string; fileName: string; mime: string }>>([]);
   const [exportBusy, setExportBusy] = useState(false);
-  const [vkSending, setVkSending] = useState(false);
 
   const tpl = editorState.template;
   const totalRatio = (tpl.slideWidthPx * Math.max(1, tpl.slideCount)) / Math.max(1, tpl.slideHeightPx);
@@ -366,30 +361,6 @@ export function CollageEditor({
     }
     exportSlides.forEach((s) => handleDownloadSlide(s));
     onShowToast('Слайды сохранены');
-  };
-
-  const handlePublishToVkDeferred = async () => {
-    if (!profile.gasUrl) {
-      onShowToast('Подключите сервер Google Apps Script в разделе «Доступ и связь»');
-      return;
-    }
-    if (!exportSlides[0]) return;
-    setVkSending(true);
-    try {
-      const res = await postGasAction(profile.gasUrl, {
-        action: 'publish_vk_deferred',
-        text: editorState.postCaptionText || editorState.projectName,
-        imageBase64: exportSlides[0].dataUrl,
-        author: profile.nickname,
-      });
-      if (res.ok) {
-        onShowToast('Пост отправлен в отложенные записи ВК!');
-      } else {
-        onShowToast(res.error || 'Не удалось отправить в ВК');
-      }
-    } finally {
-      setVkSending(false);
-    }
   };
 
   const selectedSlotState = editorState.selectedSlotId
@@ -1007,7 +978,7 @@ export function CollageEditor({
 
             <div>
               <label className="block text-xs font-bold text-[#A7B5BC] mb-1">
-                Текст поста (для «В отложку ВК»)
+                Подпись к публикации
               </label>
               <textarea
                 rows={3}
@@ -1031,7 +1002,7 @@ export function CollageEditor({
                 <span>Сохранить / Поделиться ({exportSlides.length} шт.)</span>
               </button>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid gap-2">
                 <button
                   type="button"
                   disabled={!exportSlides[0]}
@@ -1049,15 +1020,6 @@ export function CollageEditor({
                   <span>Текст в ИИ по фото</span>
                 </button>
 
-                <button
-                  type="button"
-                  disabled={vkSending || !exportSlides[0]}
-                  onClick={handlePublishToVkDeferred}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#232F36] bg-[#151D22] py-2.5 px-3 text-xs font-bold text-white hover:border-[#FF009D] disabled:opacity-50"
-                >
-                  <Send className="w-3.5 h-3.5 text-[#FF009D]" />
-                  <span>{vkSending ? 'Отправка...' : 'В отложку ВК'}</span>
-                </button>
               </div>
             </div>
           </div>

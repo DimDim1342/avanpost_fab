@@ -20,7 +20,6 @@ import {
   buildCombinedPromptRequest,
 } from '../data/avanpostData';
 import { fileToDataUrl } from '../lib/canvasEditor';
-import { postGasAction } from '../lib/cloudSync';
 import { AiChatMessage, AiProviderId, AppSettings, SquadSong, UserProfile } from '../types';
 
 const POST_TYPES = [
@@ -237,6 +236,8 @@ export function AiChatScreen({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          actorId: profile.profileId,
+          session: profile.session,
           prompt: cleanPrompt || 'Напиши пост по прикреплённому изображению в стиле ССО «Авангард».',
           history: messages.slice(-6).map((m) => ({
             role: m.role,
@@ -285,23 +286,6 @@ export function AiChatScreen({
       setTimeout(() => setCopiedId((prev) => (prev === msg.id ? null : prev)), 2000);
     } catch {
       onShowToast('Не удалось скопировать в буфер');
-    }
-  };
-
-  const handleSendToVkDraft = async (text: string) => {
-    if (!profile.gasUrl) {
-      onShowToast('Подключите сервер Google Apps Script в разделе «Доступ и связь»');
-      return;
-    }
-    const res = await postGasAction(profile.gasUrl, {
-      action: 'publish_vk_deferred',
-      text,
-      author: profile.nickname,
-    });
-    if (res.ok) {
-      onShowToast('Черновик поста отправлен в отложенные записи ВК!');
-    } else {
-      onShowToast(res.error || 'Ошибка отправки в ВК');
     }
   };
 
@@ -567,15 +551,6 @@ export function AiChatScreen({
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-bold text-[#0BFF11]">Готовый пост</span>
                       <div className="flex items-center gap-1.5">
-                        {profile.gasUrl && (
-                          <button
-                            type="button"
-                            onClick={() => handleSendToVkDraft(msg.postText)}
-                            className="rounded-lg border border-[#232F36] bg-[#151D22] px-2 py-1 text-[11px] font-bold text-white hover:border-[#FF009D]"
-                          >
-                            В отложку ВК
-                          </button>
-                        )}
                         <button
                           type="button"
                           onClick={() => handleCopyPostOnly(msg)}
