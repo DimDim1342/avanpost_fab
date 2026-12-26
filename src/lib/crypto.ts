@@ -2,6 +2,10 @@
 // 1. SHA-256 PIN hashing (with pure-JS fallback for HTTP dev/file contexts)
 // 2. Phone number encryption before storing on public GitHub users.json
 
+// ВАЖНО (БЕЗОПАСНОСТЬ): PHONE_SECRET_SEED на клиенте является маскировкой (obfuscation),
+// а не криптостойким шифрованием — любой пользователь с доступом к бандлу сайта может
+// извлечь сид и расшифровать номера. Поэтому репозиторий базы данных DimDim1342/avanpost-hub
+// ОБЯЗАН быть Private!
 const PHONE_SECRET_SEED = 'Avanpost-SSO-Avangard-PGUAS-2025-PhoneKey';
 
 function sha256Fallback(ascii: string): string {

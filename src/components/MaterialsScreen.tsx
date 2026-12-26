@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { AVANPOST_PROMPTS } from '../data/avanpostData';
+import { safeExternalUrl } from '../lib/safeUrl';
 import {
   IdeaItem,
   MaterialsSubTabId,
@@ -223,9 +224,9 @@ export function MaterialsScreen({
                   {g.body}
                 </p>
 
-                {g.videoUrl && (
+                {safeExternalUrl(g.videoUrl) && (
                   <a
-                    href={g.videoUrl}
+                    href={safeExternalUrl(g.videoUrl)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-xs font-bold text-[#0BFF11]"
@@ -283,18 +284,22 @@ export function MaterialsScreen({
                 { label: 'Фотосток-чат ВК', url: AVANPOST_PROMPTS.VK_PHOTOSTOCK_CHAT_URL },
                 { label: 'Пресс-секретарь ВК', url: AVANPOST_PROMPTS.VK_PRESS_SECRETARY_URL },
                 { label: 'Плейлист отряда ВК', url: AVANPOST_PROMPTS.VK_SONGBOOK_PLAYLIST_URL },
-              ].map((link) => (
-                <a
-                  key={link.label}
-                  href={link.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center justify-between rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2.5 text-xs font-bold text-white hover:border-[#01A824]"
-                >
-                  <span>{link.label}</span>
-                  <ExternalLink className="w-3.5 h-3.5 text-[#0BFF11]" />
-                </a>
-              ))}
+              ].map((link) => {
+                const safeUrl = safeExternalUrl(link.url);
+                if (!safeUrl) return null;
+                return (
+                  <a
+                    key={link.label}
+                    href={safeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-between rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2.5 text-xs font-bold text-white hover:border-[#01A824]"
+                  >
+                    <span>{link.label}</span>
+                    <ExternalLink className="w-3.5 h-3.5 text-[#0BFF11]" />
+                  </a>
+                );
+              })}
             </div>
 
             <button
@@ -492,9 +497,9 @@ export function MaterialsScreen({
                     </button>
                   </div>
                   {n.body && <p className="text-xs text-[#A7B5BC] whitespace-pre-wrap">{n.body}</p>}
-                  {n.url && (
+                  {safeExternalUrl(n.url) && (
                     <a
-                      href={n.url}
+                      href={safeExternalUrl(n.url)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-xs font-bold text-[#0BFF11]"

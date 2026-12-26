@@ -3,8 +3,11 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   HelpCircle,
   ImagePlus,
+  KeyRound,
   Music,
   Plus,
   RefreshCw,
@@ -20,6 +23,7 @@ import {
   buildCombinedPromptRequest,
 } from '../data/avanpostData';
 import { fileToDataUrl } from '../lib/canvasEditor';
+import { safeExternalUrl } from '../lib/safeUrl';
 import { AiChatMessage, AiProviderId, AppSettings, SquadSong, UserProfile } from '../types';
 
 const POST_TYPES = [
@@ -30,6 +34,46 @@ const POST_TYPES = [
   'Пост-объявление / набор',
   'Спевка / гитара / традиция',
 ];
+
+const CUSTOM_API_KEYS_STORAGE_KEY = 'avanpost_custom_api_keys_v1';
+
+type CustomApiKeyProvider = Exclude<AiProviderId, 'auto'>;
+type CustomApiKeysMap = Partial<Record<CustomApiKeyProvider, string>>;
+
+function loadCustomApiKeys(): CustomApiKeysMap {
+  try {
+    const raw = localStorage.getItem(CUSTOM_API_KEYS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: CustomApiKeysMap = {};
+    for (const p of ['gemini', 'groq', 'openrouter', 'mistral'] as const) {
+      if (typeof parsed[p] === 'string' && parsed[p].trim()) {
+        out[p] = parsed[p].trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistCustomApiKeys(keys: CustomApiKeysMap): void {
+  try {
+    const clean: CustomApiKeysMap = {};
+    for (const p of ['gemini', 'groq', 'openrouter', 'mistral'] as const) {
+      const val = keys[p]?.trim();
+      if (val) clean[p] = val;
+    }
+    if (Object.keys(clean).length === 0) {
+      localStorage.removeItem(CUSTOM_API_KEYS_STORAGE_KEY);
+    } else {
+      localStorage.setItem(CUSTOM_API_KEYS_STORAGE_KEY, JSON.stringify(clean));
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
 
 interface ProviderStatusMap {
   gemini: boolean;
@@ -165,6 +209,34 @@ export function AiChatScreen({
     openrouter: false,
     mistral: false,
   });
+  const [customApiKeys, setCustomApiKeys] = useState<CustomApiKeysMap>(() => loadCustomApiKeys());
+  const [keyInputProvider, setKeyInputProvider] = useState<CustomApiKeyProvider>('gemini');
+  const [showCustomApiKey, setShowCustomApiKey] = useState(false);
+
+  const activeKeyProvider: CustomApiKeyProvider =
+    settings.aiProvider && settings.aiProvider !== 'auto'
+      ? settings.aiProvider
+      : keyInputProvider;
+
+  const updateCustomApiKey = (provider: CustomApiKeyProvider, value: string) => {
+    setCustomApiKeys((prev) => {
+      const next: CustomApiKeysMap = { ...prev };
+      if (value.trim()) next[provider] = value;
+      else delete next[provider];
+      persistCustomApiKeys(next);
+      return next;
+    });
+  };
+
+  const clearCustomApiKey = (provider: CustomApiKeyProvider) => {
+    setCustomApiKeys((prev) => {
+      const next: CustomApiKeysMap = { ...prev };
+      delete next[provider];
+      persistCustomApiKeys(next);
+      return next;
+    });
+    onShowToast('Личный API-ключ удалён');
+  };
 
   // Songs editor state inside Settings gear modal
   const [newSongArtist, setNewSongArtist] = useState('');
@@ -232,6 +304,12 @@ export function AiChatScreen({
     setSending(true);
 
     try {
+      const nonEmptyUserKeys: CustomApiKeysMap = {};
+      for (const p of ['gemini', 'groq', 'openrouter', 'mistral'] as const) {
+        const val = customApiKeys[p]?.trim();
+        if (val) nonEmptyUserKeys[p] = val;
+      }
+
       const resp = await fetch('/api/ai/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -247,6 +325,7 @@ export function AiChatScreen({
           model: settings.geminiModel,
           provider: settings.aiProvider || 'auto',
           imageDataUrl: imgData || '',
+          ...(Object.keys(nonEmptyUserKeys).length > 0 ? { userApiKeys: nonEmptyUserKeys } : {}),
         }),
       });
       const json = await resp.json();
@@ -303,7 +382,12 @@ export function AiChatScreen({
     } catch {
       // Ignore clipboard restriction
     }
-    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    const safeTargetUrl = safeExternalUrl(targetUrl);
+    if (safeTargetUrl) {
+      window.open(safeTargetUrl, '_blank', 'noopener,noreferrer');
+    } else {
+      onShowToast('Некорректная ссылка: открытие заблокировано');
+    }
     setShowChatGptModal(false);
   };
 
@@ -745,18 +829,55 @@ export function AiChatScreen({
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 {[
-                  { id: 'auto' as const, label: 'Авто (первый рабочий)', active: Object.values(providerStatus).some(Boolean) },
-                  { id: 'gemini' as const, label: 'Google Gemini', active: providerStatus.gemini },
-                  { id: 'groq' as const, label: 'Groq (Llama)', active: providerStatus.groq },
-                  { id: 'openrouter' as const, label: 'OpenRouter Free', active: providerStatus.openrouter },
-                  { id: 'mistral' as const, label: 'Mistral AI', active: providerStatus.mistral },
+                  {
+                    id: 'auto' as const,
+                    label: 'Авто (первый рабочий)',
+                    serverActive: Object.values(providerStatus).some(Boolean),
+                    localActive: Object.values(customApiKeys).some((v) => Boolean(v?.trim())),
+                  },
+                  {
+                    id: 'gemini' as const,
+                    label: 'Google Gemini',
+                    serverActive: providerStatus.gemini,
+                    localActive: Boolean(customApiKeys.gemini?.trim()),
+                  },
+                  {
+                    id: 'groq' as const,
+                    label: 'Groq (Llama)',
+                    serverActive: providerStatus.groq,
+                    localActive: Boolean(customApiKeys.groq?.trim()),
+                  },
+                  {
+                    id: 'openrouter' as const,
+                    label: 'OpenRouter Free',
+                    serverActive: providerStatus.openrouter,
+                    localActive: Boolean(customApiKeys.openrouter?.trim()),
+                  },
+                  {
+                    id: 'mistral' as const,
+                    label: 'Mistral AI',
+                    serverActive: providerStatus.mistral,
+                    localActive: Boolean(customApiKeys.mistral?.trim()),
+                  },
                 ].map((p) => {
                   const selected = (settings.aiProvider || 'auto') === p.id;
+                  const isActive = p.serverActive || p.localActive;
+                  const dotTitle =
+                    p.localActive && p.serverActive
+                      ? 'Задан свой ключ и настроен на сервере'
+                      : p.localActive
+                      ? 'Задан свой ключ в браузере'
+                      : p.serverActive
+                      ? 'Настроен на сервере'
+                      : 'Не задан';
                   return (
                     <button
                       key={p.id}
                       type="button"
-                      onClick={() => onUpdateSettings({ aiProvider: p.id })}
+                      onClick={() => {
+                        onUpdateSettings({ aiProvider: p.id });
+                        if (p.id !== 'auto') setKeyInputProvider(p.id);
+                      }}
                       className={`rounded-xl py-2 px-2.5 text-left border ${
                         selected
                           ? 'border-[#0BFF11] bg-[#151D22] text-white'
@@ -767,15 +888,100 @@ export function AiChatScreen({
                         <span className="text-xs font-bold truncate">{p.label}</span>
                         <span
                           className={`w-2 h-2 rounded-full shrink-0 ${
-                            p.active ? 'bg-[#0BFF11]' : 'bg-[#232F36]'
+                            isActive ? 'bg-[#0BFF11]' : 'bg-[#232F36]'
                           }`}
-                          title={p.active ? 'Настроен на сервере' : 'Не задан на сервере'}
+                          title={dotTitle}
                         />
                       </div>
                     </button>
                   );
                 })}
               </div>
+            </div>
+
+            {/* Personal API key (stored strictly in localStorage) */}
+            <div className="rounded-xl border border-[#232F36] bg-[#151D22] p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-[#0BFF11]" />
+                  <label className="text-xs font-bold text-white">Свой API-ключ</label>
+                </div>
+                {customApiKeys[activeKeyProvider]?.trim() && (
+                  <span className="text-[10px] font-bold text-[#0BFF11]">Сохранён локально</span>
+                )}
+              </div>
+
+              {(settings.aiProvider || 'auto') === 'auto' && (
+                <div className="grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      { id: 'gemini', label: 'Gemini' },
+                      { id: 'groq', label: 'Groq' },
+                      { id: 'openrouter', label: 'OpenR' },
+                      { id: 'mistral', label: 'Mistral' },
+                    ] as const
+                  ).map((item) => {
+                    const hasKey = Boolean(customApiKeys[item.id]?.trim());
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setKeyInputProvider(item.id)}
+                        className={`rounded-lg py-1 px-1.5 text-[10px] font-bold border flex items-center justify-center gap-1 ${
+                          keyInputProvider === item.id
+                            ? 'border-[#0BFF11] bg-[#0E1417] text-white'
+                            : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
+                        }`}
+                      >
+                        <span className="truncate">{item.label}</span>
+                        {hasKey && <span className="w-1.5 h-1.5 rounded-full bg-[#0BFF11] shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1 min-w-0">
+                  <input
+                    type={showCustomApiKey ? 'text' : 'password'}
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={customApiKeys[activeKeyProvider] || ''}
+                    onChange={(e) => updateCustomApiKey(activeKeyProvider, e.target.value)}
+                    placeholder={`Ключ для ${
+                      activeKeyProvider === 'gemini'
+                        ? 'Gemini'
+                        : activeKeyProvider === 'groq'
+                        ? 'Groq'
+                        : activeKeyProvider === 'openrouter'
+                        ? 'OpenRouter'
+                        : 'Mistral'
+                    }...`}
+                    className="w-full rounded-lg border border-[#232F36] bg-[#0E1417] pl-2.5 pr-9 py-2 text-xs font-mono text-white outline-none focus:border-[#0BFF11]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomApiKey((prev) => !prev)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#A7B5BC] hover:text-white"
+                    aria-label={showCustomApiKey ? 'Скрыть ключ' : 'Показать ключ'}
+                  >
+                    {showCustomApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={!customApiKeys[activeKeyProvider]?.trim()}
+                  onClick={() => clearCustomApiKey(activeKeyProvider)}
+                  className="shrink-0 rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-2 text-xs font-bold text-[#FF009D] disabled:opacity-40"
+                >
+                  Очистить
+                </button>
+              </div>
+
+              <p className="text-[10px] text-[#A7B5BC] leading-relaxed">
+                Хранится только в этом браузере. В Штаб и GitHub не отправляется.
+              </p>
             </div>
 
             <div className="space-y-2">
@@ -980,6 +1186,9 @@ export function AiChatScreen({
             <div className="space-y-3">
               {AI_PROVIDER_GUIDE.map((item) => {
                 const isActiveOnServer = providerStatus[item.id];
+                const hasLocalKey = Boolean(customApiKeys[item.id]?.trim());
+                const isActive = isActiveOnServer || hasLocalKey;
+                const safeGuideUrl = safeExternalUrl(item.url);
                 return (
                   <div
                     key={item.id}
@@ -999,12 +1208,12 @@ export function AiChatScreen({
                       </div>
                       <span
                         className={`rounded-lg px-2 py-0.5 text-[10px] font-bold shrink-0 ${
-                          isActiveOnServer
+                          isActive
                             ? 'bg-[#01A824]/25 text-[#0BFF11]'
                             : 'bg-[#0E1417] text-[#A7B5BC]'
                         }`}
                       >
-                        {isActiveOnServer ? 'Активен ✓' : 'Не задан'}
+                        {hasLocalKey && !isActiveOnServer ? 'Свой ключ ✓' : isActive ? 'Активен ✓' : 'Не задан'}
                       </span>
                     </div>
 
@@ -1028,15 +1237,17 @@ export function AiChatScreen({
                       </ol>
                     </div>
 
-                    <a
-                      href={item.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0BFF11]"
-                    >
-                      <span>Открыть кабинет получения ключа</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
+                    {safeGuideUrl && (
+                      <a
+                        href={safeGuideUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0BFF11]"
+                      >
+                        <span>Открыть кабинет получения ключа</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
                   </div>
                 );
               })}

@@ -24,6 +24,7 @@ import {
   GOOGLE_APPS_SCRIPT_FULL_TEMPLATE,
 } from '../data/avanpostData';
 import { compressAvatarFile, hashPin } from '../lib/crypto';
+import { safeExternalUrl } from '../lib/safeUrl';
 import { PWAInstallCard } from '../hooks/usePWA';
 import {
   AppSettings,
@@ -566,9 +567,9 @@ export function NotificationsModal({
                 </div>
                 <p className="text-xs font-extrabold text-white">{a.title}</p>
                 <p className="text-xs text-[#A7B5BC] leading-relaxed">{a.body}</p>
-                {a.actionUrl && (
+                {safeExternalUrl(a.actionUrl) && (
                   <a
-                    href={a.actionUrl}
+                    href={safeExternalUrl(a.actionUrl)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 pt-1 text-[11px] font-bold text-[#0BFF11]"

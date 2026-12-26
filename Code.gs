@@ -199,7 +199,27 @@ function doPost(e) {
       var uid = identity_(input);
       var nick = String(input.nickname || "").trim();
       var creating = action !== "ping_user";
-      if (!/^[\w-]{1,128}$/.test(uid) || !input.deviceId || nick.length < 2) throw Error("Проверьте данные профиля");
+      if (!/^[\w-]{1,128}$/.test(uid) || !input.deviceId || nick.length < 2 || nick.length > 40) {
+        throw Error("Проверьте данные профиля");
+      }
+      var validateProfileFields = creating || !data.presenceOnly;
+      if (validateProfileFields) {
+        if (typeof input.vkUrl === "string") {
+          var vkClean = input.vkUrl.trim();
+          if (vkClean && (vkClean.length > 300 || !/^https?:\/\/\S+$/i.test(vkClean))) {
+            throw Error("Некорректная ссылка ВК (нужен http:// или https://)");
+          }
+        }
+        if (typeof input.avatarPhotoDataUrl === "string") {
+          var photo = input.avatarPhotoDataUrl;
+          if (photo && (photo.length > 30000 || !/^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(photo))) {
+            throw Error("Некорректное или слишком большое фото профиля");
+          }
+        }
+        if (typeof input.phoneEncrypted === "string" && input.phoneEncrypted.length > 512) {
+          throw Error("Некорректный формат телефона");
+        }
+      }
       if (removed_({profileId:uid,deviceId:input.deviceId}, deleted)) throw Error("Профиль удалён");
       if (creating && users.some(function(u) { return identity_(u) === uid; })) throw Error("Профиль уже существует. Войдите по PIN.");
       if (!creating && uid !== data.actorId) throw Error("Профиль не совпадает");
@@ -246,12 +266,36 @@ function doPost(e) {
     if (action === "task_update" && data.task) {
       updateJsonList_(repo, token, "tasks.json", function(list) {
         var idx = list.findIndex(function(t) { return t.id === data.task.id; });
+        var isPrivileged = admin || actor.role === "TRUSTED";
+        if (!isPrivileged) {
+          if (data.task.assigneeProfileId && String(data.task.assigneeProfileId) !== data.actorId) {
+            throw Error("Недостаточно прав");
+          }
+          if (idx >= 0) {
+            var existingTask = list[idx];
+            var existingAssigneeId = String(existingTask.assigneeProfileId || "").trim();
+            var existingAssigneeNick = String(existingTask.assigneeNickname || "").trim();
+            if (existingAssigneeId && existingAssigneeId !== data.actorId) {
+              throw Error("Недостаточно прав");
+            }
+            if (!existingAssigneeId && existingAssigneeNick &&
+                existingAssigneeNick.toLowerCase() !== actor.nickname.trim().toLowerCase()) {
+              throw Error("Недостаточно прав");
+            }
+          }
+        }
         if (idx >= 0) list[idx] = data.task;
         else list.unshift(data.task);
         return list;
       });
     } else if (action === "task_delete" && data.taskId) {
       updateJsonList_(repo, token, "tasks.json", function(list) {
+        var targetTask = list.find(function(t) { return t.id === data.taskId; });
+        if (!targetTask) return list;
+        var isAuthor = String(targetTask.createdBy || "").trim() === actor.nickname.trim();
+        if (!admin && actor.role !== "TRUSTED" && !isAuthor) {
+          throw Error("Недостаточно прав");
+        }
         return list.filter(function(t) { return t.id !== data.taskId; });
       });
     } else if (action === "songs_replace" && Array.isArray(data.songs)) {
@@ -259,8 +303,18 @@ function doPost(e) {
     } else if (action === "guides_replace" && Array.isArray(data.guides)) {
       writeGitHubJson_(repo, token, "guides.json", data.guides, "Update guides.json");
     } else if (action === "ideas_replace" && Array.isArray(data.ideas)) {
+      var oldIdeas = readGitHubJson_(repo, token, "ideas.json");
+      var oldIdeasList = Array.isArray(oldIdeas) ? oldIdeas : [];
+      if (!admin && actor.role !== "TRUSTED") {
+        assertMemberIdeasChange_(oldIdeasList, data.ideas, actor.nickname);
+      }
       writeGitHubJson_(repo, token, "ideas.json", data.ideas, "Update ideas.json");
     } else if (action === "polls_replace" && Array.isArray(data.polls)) {
+      var oldPolls = readGitHubJson_(repo, token, "polls.json");
+      var oldPollsList = Array.isArray(oldPolls) ? oldPolls : [];
+      if (!admin && actor.role !== "TRUSTED") {
+        assertMemberPollsChange_(oldPollsList, data.polls, actor.nickname);
+      }
       writeGitHubJson_(repo, token, "polls.json", data.polls, "Update polls.json");
     } else if (action === "announcement_push" && data.announcement) {
       var manifest = readGitHubJson_(repo, token, "manifest.json") || {};
@@ -320,6 +374,106 @@ function writeGitHubJson_(repo, token, path, data, msg) {
     payload: JSON.stringify(payload), muteHttpExceptions: true
   });
   if (![200,201].includes(result.getResponseCode())) throw Object.assign(Error("Ошибка записи"), {retry:true});
+}
+
+function sameOtherVotes_(oldVotes, newVotes, actorNick) {
+  var normalize = function(arr) {
+    return Array.from(new Set(
+      (Array.isArray(arr) ? arr : [])
+        .map(function(v) { return String(v || "").trim(); })
+        .filter(function(v) { return v && v !== actorNick; })
+    )).sort();
+  };
+  var a = normalize(oldVotes);
+  var b = normalize(newVotes);
+  if (a.length !== b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function assertMemberIdeasChange_(oldList, newList, actorNick) {
+  var oldById = new Map();
+  oldList.forEach(function(item) {
+    if (item && item.id) oldById.set(String(item.id), item);
+  });
+  var newById = new Map();
+  newList.forEach(function(item) {
+    if (!item || !item.id) throw Error("Некорректный формат идеи");
+    var id = String(item.id);
+    if (newById.has(id)) throw Error("Дубликат ID идеи");
+    newById.set(id, item);
+  });
+  oldById.forEach(function(oldItem, id) {
+    var nextItem = newById.get(id);
+    if (!nextItem) {
+      if (String(oldItem.author || "") !== actorNick) {
+        throw Error("Недостаточно прав для удаления чужой идеи");
+      }
+      return;
+    }
+    if (String(oldItem.text || "") !== String(nextItem.text || "") ||
+        String(oldItem.author || "") !== String(nextItem.author || "") ||
+        Number(oldItem.createdAtMs || 0) !== Number(nextItem.createdAtMs || 0) ||
+        String(oldItem.convertedTaskId || "") !== String(nextItem.convertedTaskId || "")) {
+      throw Error("Недостаточно прав для изменения существующей идеи");
+    }
+  });
+  newById.forEach(function(nextItem, id) {
+    if (!oldById.has(id)) {
+      if (String(nextItem.author || "") !== actorNick || nextItem.convertedTaskId) {
+        throw Error("Недостаточно прав для добавления идеи от чужого имени");
+      }
+    }
+  });
+}
+
+function assertMemberPollsChange_(oldList, newList, actorNick) {
+  if (oldList.length !== newList.length) {
+    throw Error("Недостаточно прав для создания или удаления опросов");
+  }
+  var oldById = new Map();
+  oldList.forEach(function(p) {
+    if (p && p.id) oldById.set(String(p.id), p);
+  });
+  var seenPollIds = new Set();
+  newList.forEach(function(nextPoll) {
+    if (!nextPoll || !nextPoll.id) throw Error("Некорректный формат опроса");
+    var pollId = String(nextPoll.id);
+    if (seenPollIds.has(pollId)) throw Error("Дубликат ID опроса");
+    seenPollIds.add(pollId);
+    var oldPoll = oldById.get(pollId);
+    if (!oldPoll) throw Error("Недостаточно прав для создания или удаления опросов");
+    if (String(oldPoll.question || "") !== String(nextPoll.question || "") ||
+        String(oldPoll.createdBy || "") !== String(nextPoll.createdBy || "") ||
+        Number(oldPoll.createdAtMs || 0) !== Number(nextPoll.createdAtMs || 0)) {
+      throw Error("Недостаточно прав для изменения опроса");
+    }
+    var oldOpts = Array.isArray(oldPoll.options) ? oldPoll.options : [];
+    var newOpts = Array.isArray(nextPoll.options) ? nextPoll.options : [];
+    if (oldOpts.length !== newOpts.length) {
+      throw Error("Недостаточно прав для изменения вариантов опроса");
+    }
+    var oldOptById = new Map();
+    oldOpts.forEach(function(o) {
+      if (o && o.id) oldOptById.set(String(o.id), o);
+    });
+    var seenOptIds = new Set();
+    newOpts.forEach(function(nextOpt) {
+      if (!nextOpt || !nextOpt.id) throw Error("Некорректный вариант опроса");
+      var optId = String(nextOpt.id);
+      if (seenOptIds.has(optId)) throw Error("Дубликат варианта опроса");
+      seenOptIds.add(optId);
+      var oldOpt = oldOptById.get(optId);
+      if (!oldOpt || String(oldOpt.text || "") !== String(nextOpt.text || "")) {
+        throw Error("Недостаточно прав для изменения вариантов опроса");
+      }
+      if (!sameOtherVotes_(oldOpt.votesBy, nextOpt.votesBy, actorNick)) {
+        throw Error("Недостаточно прав для изменения чужих голосов");
+      }
+    });
+  });
 }
 
 function updateJsonList_(repo, token, path, mutator) {

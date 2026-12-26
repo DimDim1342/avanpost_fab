@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar as CalendarIcon,
   CheckCircle2,
@@ -28,6 +28,7 @@ import {
   computeEventsForYear,
 } from '../data/avanpostData';
 import { decryptPhoneFromCloud } from '../lib/crypto';
+import { safeExternalUrl, safePhoneUrl } from '../lib/safeUrl';
 import {
   RosterMember,
   SquadCalendarEvent,
@@ -52,6 +53,37 @@ const ROLE_LABELS: Record<UserRole, string> = {
   TRUSTED: 'Доверенный',
   MEMBER: 'Боец',
 };
+
+const ONLINE_THRESHOLD_MS = 5 * 60 * 1000;
+const RECENT_THRESHOLD_MS = 20 * 60 * 1000;
+
+function formatMemberPresence(lastSeenMillis: number, nowMs: number): {
+  kind: 'online' | 'recent' | 'offline';
+  label: string;
+} {
+  if (!lastSeenMillis || !Number.isFinite(lastSeenMillis) || lastSeenMillis <= 0) {
+    return { kind: 'offline', label: 'Не в сети' };
+  }
+  const diff = nowMs - lastSeenMillis;
+  if (diff < ONLINE_THRESHOLD_MS) {
+    return { kind: 'online', label: 'Онлайн' };
+  }
+  if (diff < RECENT_THRESHOLD_MS) {
+    return { kind: 'recent', label: 'Недавно' };
+  }
+  const seenDate = new Date(lastSeenMillis);
+  const nowDate = new Date(nowMs);
+  const isToday =
+    seenDate.getFullYear() === nowDate.getFullYear() &&
+    seenDate.getMonth() === nowDate.getMonth() &&
+    seenDate.getDate() === nowDate.getDate();
+  if (isToday) {
+    const time = seenDate.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    return { kind: 'offline', label: `Был(а) в ${time}` };
+  }
+  const date = seenDate.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' });
+  return { kind: 'offline', label: `Был(а) ${date}` };
+}
 
 export function TasksHubScreen({
   profile,
@@ -105,6 +137,18 @@ export function TasksHubScreen({
 
   // Calendar state
   const now = new Date();
+  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setClockNowMs(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const onlineCount = useMemo(
+    () =>
+      roster.filter(
+        (m) => m.lastSeenMillis > 0 && clockNowMs - m.lastSeenMillis < ONLINE_THRESHOLD_MS
+      ).length,
+    [roster, clockNowMs]
+  );
   const [calYear, setCalYear] = useState(now.getFullYear());
   const [calMonth, setCalMonth] = useState(now.getMonth() + 1); // 1-12
   const [selectedDay, setSelectedDay] = useState<number | null>(now.getDate());
@@ -427,9 +471,9 @@ export function TasksHubScreen({
                       </p>
                     )}
 
-                    {task.vkPostUrl && (
+                    {safeExternalUrl(task.vkPostUrl) && (
                       <a
-                        href={task.vkPostUrl}
+                        href={safeExternalUrl(task.vkPostUrl)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1 text-[11px] font-bold text-[#0BFF11]"
@@ -764,8 +808,21 @@ export function TasksHubScreen({
             </div>
           ) : (
             <div className="space-y-2.5">
+              <div className="flex items-center justify-between rounded-xl border border-[#232F36] bg-[#0E1417] px-3.5 py-2">
+                <div className="inline-flex items-center gap-2 text-xs font-bold text-white">
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      onlineCount > 0 ? 'bg-[#0BFF11]' : 'bg-[#232F36]'
+                    }`}
+                  />
+                  <span>Сейчас онлайн: {onlineCount}</span>
+                </div>
+                <span className="text-[11px] text-[#A7B5BC]">Всего: {roster.length}</span>
+              </div>
+
               {roster.map((member) => {
                 const decryptedPhone = decryptPhoneFromCloud(member.phoneEncrypted);
+                const presence = formatMemberPresence(member.lastSeenMillis, clockNowMs);
                 const memberTasks = tasks.filter(
                   (t) =>
                     t.status !== 'Готово' &&
@@ -797,11 +854,25 @@ export function TasksHubScreen({
                         )}
 
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <p className="text-sm font-extrabold text-white truncate">
                               {member.nickname}
                               {isSelf ? ' (Вы)' : ''}
                             </p>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold shrink-0 ${
+                                presence.kind === 'online'
+                                  ? 'bg-[#01A824]/20 text-[#0BFF11]'
+                                  : presence.kind === 'recent'
+                                  ? 'bg-[#151D22] text-white'
+                                  : 'bg-[#151D22] text-[#A7B5BC]'
+                              }`}
+                            >
+                              {presence.kind === 'online' && (
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#0BFF11]" />
+                              )}
+                              <span>{presence.label}</span>
+                            </span>
                           </div>
                           <p className="text-[11px] text-[#A7B5BC]">
                             <span
@@ -835,11 +906,11 @@ export function TasksHubScreen({
                     </div>
 
                     {/* Contacts: VK + Decrypted Clickable Phone */}
-                    {(member.vkUrl || decryptedPhone) && (
+                    {(safeExternalUrl(member.vkUrl) || safePhoneUrl(decryptedPhone)) && (
                       <div className="flex flex-wrap gap-2">
-                        {member.vkUrl && (
+                        {safeExternalUrl(member.vkUrl) && (
                           <a
-                            href={member.vkUrl}
+                            href={safeExternalUrl(member.vkUrl)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1 text-xs font-bold text-[#0BFF11]"
@@ -848,9 +919,9 @@ export function TasksHubScreen({
                             <ExternalLink className="w-3 h-3" />
                           </a>
                         )}
-                        {decryptedPhone && (
+                        {safePhoneUrl(decryptedPhone) && (
                           <a
-                            href={`tel:${decryptedPhone.replace(/[^+\d]/g, '')}`}
+                            href={safePhoneUrl(decryptedPhone)}
                             className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1 text-xs font-bold text-white"
                           >
                             <Phone className="w-3 h-3 text-[#0BFF11]" />

@@ -238,6 +238,7 @@ export function App() {
   }, []);
 
   const revision = React.useRef(0);
+  const lastPresencePingRef = React.useRef(0);
   const resetSession = useCallback(async () => {
     revision.current++;
     const fresh = createDefaultProfile();
@@ -341,6 +342,7 @@ export function App() {
 
         // Push user presence so freshly registered users show up right away
         if (current === revision.current && res.ok && updatedProf.nickname) {
+          lastPresencePingRef.current = Date.now();
           await pushUserPresence(updatedProf, true);
         }
 
@@ -365,6 +367,25 @@ export function App() {
     return () => document.removeEventListener('visibilitychange', refresh);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bootstrapped, profile.unlocked, profile.session, isOnline]);
+
+  // Gentle presence heartbeat: at most once every 3 minutes while visible & online
+  useEffect(() => {
+    if (!bootstrapped || !profile.unlocked || !profile.session || !isOnline) return;
+    const HEARTBEAT_INTERVAL_MS = 180_000;
+    const maybePing = () => {
+      if (document.visibilityState !== 'visible') return;
+      const nowMs = Date.now();
+      if (nowMs - lastPresencePingRef.current < HEARTBEAT_INTERVAL_MS) return;
+      lastPresencePingRef.current = nowMs;
+      void pushUserPresence(profile, true);
+    };
+    const timer = setInterval(maybePing, 60_000);
+    document.addEventListener('visibilitychange', maybePing);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', maybePing);
+    };
+  }, [bootstrapped, profile, isOnline]);
 
   const sending = React.useRef(false);
   const sendCloudMutation = useCallback(

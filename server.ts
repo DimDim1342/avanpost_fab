@@ -14,6 +14,13 @@ const __dirname = path.dirname(__filename);
 const ALLOWED_MODELS = new Set(['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
 type AiProviderId = 'auto' | 'gemini' | 'groq' | 'openrouter' | 'mistral';
 
+interface UserApiKeys {
+  gemini?: string;
+  groq?: string;
+  openrouter?: string;
+  mistral?: string;
+}
+
 function splitPostAndTracks(raw: string): { postText: string; tracksText: string } {
   const clean = (raw || '').trim();
   const markers = ['---ТРЕКИ---', '--- ТРЕКИ ---', '===ТРЕКИ===', '🎵 ТРЕКИ:', '🎵 Рекомендованные треки:'];
@@ -36,13 +43,51 @@ function splitPostAndTracks(raw: string): { postText: string; tracksText: string
   return { postText: clean, tracksText: '' };
 }
 
-function getAvailableProviders() {
+function getAvailableProviders(userKeys?: UserApiKeys) {
   return {
-    gemini: Boolean(process.env.GEMINI_API_KEY?.trim()),
-    groq: Boolean(process.env.GROQ_API_KEY?.trim()),
-    openrouter: Boolean(process.env.OPENROUTER_API_KEY?.trim()),
-    mistral: Boolean(process.env.MISTRAL_API_KEY?.trim()),
+    gemini: Boolean(userKeys?.gemini?.trim() || process.env.GEMINI_API_KEY?.trim()),
+    groq: Boolean(userKeys?.groq?.trim() || process.env.GROQ_API_KEY?.trim()),
+    openrouter: Boolean(userKeys?.openrouter?.trim() || process.env.OPENROUTER_API_KEY?.trim()),
+    mistral: Boolean(userKeys?.mistral?.trim() || process.env.MISTRAL_API_KEY?.trim()),
   };
+}
+
+function sanitizeErrorMessage(msg: string, userKeys?: UserApiKeys): string {
+  let clean = msg
+    .replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[MASKED_KEY]')
+    .replace(/gsk_[0-9A-Za-z\-_]{20,}/g, '[MASKED_KEY]')
+    .replace(/sk-or-[0-9A-Za-z\-_]{20,}/g, '[MASKED_KEY]')
+    .replace(/sk-[0-9A-Za-z\-_]{20,}/g, '[MASKED_KEY]')
+    .replace(/Bearer\s+[0-9A-Za-z\-_.]{12,}/gi, 'Bearer [MASKED_KEY]');
+  const secretsToHide = [
+    process.env.GEMINI_API_KEY,
+    process.env.GROQ_API_KEY,
+    process.env.OPENROUTER_API_KEY,
+    process.env.MISTRAL_API_KEY,
+    userKeys?.gemini,
+    userKeys?.groq,
+    userKeys?.openrouter,
+    userKeys?.mistral,
+  ];
+  for (const s of secretsToHide) {
+    const trimmed = s?.trim();
+    if (trimmed && trimmed.length >= 8) {
+      clean = clean.split(trimmed).join('[MASKED_KEY]');
+    }
+  }
+  return clean;
+}
+
+function getProviderApiKey(provider: 'gemini' | 'groq' | 'openrouter' | 'mistral', userKeys?: UserApiKeys): string {
+  const userKey = userKeys?.[provider]?.trim();
+  if (userKey) return userKey;
+  const envMap: Record<string, string | undefined> = {
+    gemini: process.env.GEMINI_API_KEY,
+    groq: process.env.GROQ_API_KEY,
+    openrouter: process.env.OPENROUTER_API_KEY,
+    mistral: process.env.MISTRAL_API_KEY,
+  };
+  return envMap[provider]?.trim() || '';
 }
 
 async function callOpenAiCompatibleProvider(params: {
@@ -90,6 +135,7 @@ async function callOpenAiCompatibleProvider(params: {
 
   const resp = await fetch(params.endpoint, {
     method: 'POST',
+    signal: AbortSignal.timeout(30000),
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${params.apiKey}`,
@@ -118,8 +164,113 @@ async function callOpenAiCompatibleProvider(params: {
   return (json.choices?.[0]?.message?.content ?? '').trim();
 }
 
+// In-memory rate limiting state for POST /api/ai/generate
+interface RateLimitRecord {
+  lastReqMs: number;
+  timestamps: number[];
+}
+const rateLimitMap = new Map<string, RateLimitRecord>();
+
+function checkRateLimit(key: string): { allowed: boolean; reason?: string } {
+  const now = Date.now();
+  const record = rateLimitMap.get(key) || { lastReqMs: 0, timestamps: [] };
+
+  // 1 request per 3 seconds check
+  if (now - record.lastReqMs < 3000) {
+    return {
+      allowed: false,
+      reason: 'Слишком частые запросы. Попробуйте через 3 секунды.',
+    };
+  }
+
+  // Filter timestamps within last 10 minutes (600,000 ms)
+  const tenMinsAgo = now - 600000;
+  record.timestamps = record.timestamps.filter((ts) => ts > tenMinsAgo);
+
+  if (record.timestamps.length >= 15) {
+    return {
+      allowed: false,
+      reason: 'Превышен лимит генераций (не более 15 запросов за 10 минут). Попробуйте позже.',
+    };
+  }
+
+  record.lastReqMs = now;
+  record.timestamps.push(now);
+  rateLimitMap.set(key, record);
+
+  // Periodically clean stale records
+  if (rateLimitMap.size > 2000) {
+    for (const [k, v] of rateLimitMap.entries()) {
+      if (now - v.lastReqMs > 600000) rateLimitMap.delete(k);
+    }
+  }
+
+  return { allowed: true };
+}
+
 async function startServer() {
   const app = express();
+
+  // Trust Render's reverse proxy so req.ip reflects the client IP for rate limiting
+  app.set('trust proxy', 1);
+
+  // Security headers
+  app.disable('x-powered-by');
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=(self)');
+
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; " +
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
+        "style-src 'self' 'unsafe-inline'; " +
+        "font-src 'self' data:; " +
+        "img-src 'self' data: blob: https://*.googleusercontent.com; " +
+        "connect-src 'self' https://script.google.com https://script.googleusercontent.com; " +
+        "worker-src 'self' blob:; " +
+        "child-src 'self' blob:;"
+    );
+
+    next();
+  });
+
+  // Origin checking middleware for API routes
+  app.use('/api', (req, res, next) => {
+    const origin = req.get('Origin');
+    if (origin) {
+      try {
+        const parsedOrigin = new URL(origin);
+        const host = req.get('host');
+        const allowedHosts = new Set<string>();
+
+        if (host) allowedHosts.add(host);
+        if (process.env.APP_URL) {
+          try {
+            allowedHosts.add(new URL(process.env.APP_URL).host);
+          } catch {
+            allowedHosts.add(process.env.APP_URL);
+          }
+        }
+        allowedHosts.add('avanpost-fab.onrender.com');
+
+        if (!allowedHosts.has(parsedOrigin.host)) {
+          return res.status(403).json({ error: 'Запрещённый источник запроса (Origin)' });
+        }
+      } catch {
+        return res.status(403).json({ error: 'Некорректный заголовок Origin' });
+      }
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -132,8 +283,21 @@ async function startServer() {
   });
 
   app.post('/api/ai/generate', async (req, res) => {
-    const { actorId, session } = req.body ?? {};
+    const { actorId, session, userApiKeys } = req.body ?? {};
     if (!actorId || !session) return res.status(401).json({ error: 'Войдите в профиль' });
+
+    // Rate limiting check per actorId and per IP
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const actorLimit = checkRateLimit(`actor:${String(actorId)}`);
+    if (!actorLimit.allowed) {
+      return res.status(429).json({ error: actorLimit.reason });
+    }
+    const ipLimit = checkRateLimit(`ip:${clientIp}`);
+    if (!ipLimit.allowed) {
+      return res.status(429).json({ error: ipLimit.reason });
+    }
+
+    // Verify session with GAS server
     try {
       const verification = await fetch(process.env.VITE_ROSTER_URL || DEFAULT_ROSTER_URL, {
         method: 'POST',
@@ -148,8 +312,16 @@ async function startServer() {
     } catch {
       return res.status(503).json({ error: 'Сервер Штаба временно недоступен' });
     }
+
     try {
-      const providers = getAvailableProviders();
+      const cleanUserKeys: UserApiKeys = {
+        gemini: typeof userApiKeys?.gemini === 'string' ? userApiKeys.gemini.trim() : undefined,
+        groq: typeof userApiKeys?.groq === 'string' ? userApiKeys.groq.trim() : undefined,
+        openrouter: typeof userApiKeys?.openrouter === 'string' ? userApiKeys.openrouter.trim() : undefined,
+        mistral: typeof userApiKeys?.mistral === 'string' ? userApiKeys.mistral.trim() : undefined,
+      };
+
+      const providers = getAvailableProviders(cleanUserKeys);
       const {
         prompt,
         history = [],
@@ -159,9 +331,36 @@ async function startServer() {
         imageDataUrl = '',
       } = req.body ?? {};
 
-      const userPrompt = String(prompt ?? '').trim();
+      // Body validations
+      const userPrompt = String(prompt ?? '').slice(0, 5000).trim();
+      const cleanSystemInstruction = String(systemInstruction ?? '').slice(0, 4000);
+      const cleanHistory = Array.isArray(history)
+        ? history.slice(-15).map((m: { role?: string; text?: string }) => ({
+            role: m?.role === 'user' ? 'user' : 'assistant',
+            text: String(m?.text ?? '').slice(0, 1500),
+          }))
+        : [];
+
       if (!userPrompt && !imageDataUrl) {
         return res.status(400).json({ error: 'Пустой запрос и нет изображения.' });
+      }
+
+      let validImageDataUrl = '';
+      if (typeof imageDataUrl === 'string' && imageDataUrl.startsWith('data:image/')) {
+        if (!/^data:image\/(jpeg|jpg|png|webp);base64,/.test(imageDataUrl)) {
+          return res.status(400).json({ error: 'Неподдерживаемый формат изображения. Используйте JPEG, PNG или WebP.' });
+        }
+        if (imageDataUrl.length > 12 * 1024 * 1024) {
+          return res.status(400).json({ error: 'Изображение слишком большое (максимум 8 МБ).' });
+        }
+        validImageDataUrl = imageDataUrl;
+      }
+
+      if (userPrompt.length > 5000 || cleanSystemInstruction.length > 4000) {
+        return res.status(400).json({ error: 'Слишком длинный запрос.' });
+      }
+      if (cleanHistory.length > 30) {
+        return res.status(400).json({ error: 'История сообщений слишком длинная.' });
       }
 
       const requestedProvider = (['auto', 'gemini', 'groq', 'openrouter', 'mistral'].includes(String(provider))
@@ -177,27 +376,32 @@ async function startServer() {
 
       if (order.length === 0) {
         const labelMap: Record<AiProviderId, string> = {
-          auto: 'Ни один ИИ-ключ не добавлен на сервере',
-          gemini: 'GEMINI_API_KEY не задан на сервере',
-          groq: 'GROQ_API_KEY не задан на сервере',
-          openrouter: 'OPENROUTER_API_KEY не задан на сервере',
-          mistral: 'MISTRAL_API_KEY не задан на сервере',
+          auto: 'Ни один ИИ-ключ не задан (ни на сервере, ни локально)',
+          gemini: 'Ключ Gemini не задан (ни локально, ни на сервере)',
+          groq: 'Ключ Groq не задан (ни локально, ни на сервере)',
+          openrouter: 'Ключ OpenRouter не задан (ни локально, ни на сервере)',
+          mistral: 'Ключ Mistral не задан (ни локально, ни на сервере)',
         };
         return res.status(503).json({
-          error: `${labelMap[requestedProvider]}. Добавьте ключ в Secrets / .env сервера или воспользуйтесь кнопкой «ChatGPT» без ключа.`,
+          error: `${labelMap[requestedProvider]}. Укажите ключ в настройках чата ⚙ или воспользуйтесь кнопкой «ChatGPT».`,
         });
       }
 
-      const hasImage = typeof imageDataUrl === 'string' && imageDataUrl.startsWith('data:image/');
+      const hasImage = Boolean(validImageDataUrl);
       const errors: string[] = [];
 
       for (const activeProvider of order) {
         try {
           let rawText = '';
           let usedModel = '';
+          const apiKey = getProviderApiKey(activeProvider, cleanUserKeys);
+
+          if (!apiKey) {
+            errors.push(`${activeProvider}: Ключ отсутствует`);
+            continue;
+          }
 
           if (activeProvider === 'gemini') {
-            const apiKey = process.env.GEMINI_API_KEY!;
             const selectedModel = ALLOWED_MODELS.has(String(model))
               ? String(model)
               : 'gemini-4-hydrogen';
@@ -212,15 +416,9 @@ async function startServer() {
               },
             });
 
-            const historyText =
-              Array.isArray(history) && history.length > 0
-                ? history
-                    .slice(-6)
-                    .map((m: { role?: string; text?: string }) =>
-                      `${m.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${String(m.text ?? '').slice(0, 1200)}`
-                    )
-                    .join('\n\n')
-                : '';
+            const historyText = cleanHistory
+              .map((m) => `${m.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${m.text}`)
+              .join('\n\n');
 
             const fullPrompt = historyText
               ? `Контекст последних сообщений:\n${historyText}\n\nТекущий запрос:\n${userPrompt || 'Напиши пост по прикреплённой фотографии в стиле ССО «Авангард» и подбери 5 треков.'}`
@@ -228,11 +426,11 @@ async function startServer() {
 
             const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
             if (hasImage) {
-              const commaIdx = imageDataUrl.indexOf(',');
+              const commaIdx = validImageDataUrl.indexOf(',');
               if (commaIdx > 0) {
-                const meta = imageDataUrl.slice(5, commaIdx);
+                const meta = validImageDataUrl.slice(5, commaIdx);
                 const mimeType = meta.split(';')[0] || 'image/jpeg';
-                const data = imageDataUrl.slice(commaIdx + 1);
+                const data = validImageDataUrl.slice(commaIdx + 1);
                 parts.push({ inlineData: { mimeType, data } });
               }
             }
@@ -242,7 +440,8 @@ async function startServer() {
               model: selectedModel,
               contents: { parts },
               config: {
-                systemInstruction: String(systemInstruction || ''),
+                systemInstruction: cleanSystemInstruction,
+                abortSignal: AbortSignal.timeout(30000),
               },
             });
             rawText = (response.text ?? '').trim();
@@ -252,12 +451,12 @@ async function startServer() {
               : 'llama-3.3-70b-versatile';
             rawText = await callOpenAiCompatibleProvider({
               endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-              apiKey: process.env.GROQ_API_KEY!,
+              apiKey,
               model: usedModel,
-              systemInstruction: String(systemInstruction || ''),
-              history: Array.isArray(history) ? history : [],
+              systemInstruction: cleanSystemInstruction,
+              history: cleanHistory,
               userPrompt,
-              imageDataUrl: hasImage ? imageDataUrl : undefined,
+              imageDataUrl: hasImage ? validImageDataUrl : undefined,
             });
           } else if (activeProvider === 'openrouter') {
             usedModel = hasImage
@@ -265,12 +464,12 @@ async function startServer() {
               : 'meta-llama/llama-3.3-70b-instruct:free';
             rawText = await callOpenAiCompatibleProvider({
               endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-              apiKey: process.env.OPENROUTER_API_KEY!,
+              apiKey,
               model: usedModel,
-              systemInstruction: String(systemInstruction || ''),
-              history: Array.isArray(history) ? history : [],
+              systemInstruction: cleanSystemInstruction,
+              history: cleanHistory,
               userPrompt,
-              imageDataUrl: hasImage ? imageDataUrl : undefined,
+              imageDataUrl: hasImage ? validImageDataUrl : undefined,
               extraHeaders: {
                 'HTTP-Referer': process.env.APP_URL || 'https://avanpost.local',
                 'X-Title': 'Avanpost Studio',
@@ -280,12 +479,12 @@ async function startServer() {
             usedModel = hasImage ? 'pixtral-12b-2409' : 'mistral-small-latest';
             rawText = await callOpenAiCompatibleProvider({
               endpoint: 'https://api.mistral.ai/v1/chat/completions',
-              apiKey: process.env.MISTRAL_API_KEY!,
+              apiKey,
               model: usedModel,
-              systemInstruction: String(systemInstruction || ''),
-              history: Array.isArray(history) ? history : [],
+              systemInstruction: cleanSystemInstruction,
+              history: cleanHistory,
               userPrompt,
-              imageDataUrl: hasImage ? imageDataUrl : undefined,
+              imageDataUrl: hasImage ? validImageDataUrl : undefined,
             });
           }
 
@@ -299,24 +498,24 @@ async function startServer() {
           });
         } catch (providerErr: unknown) {
           const errMsg = providerErr instanceof Error ? providerErr.message : String(providerErr);
-          errors.push(`${activeProvider}: ${errMsg}`);
-          console.error(`AI provider ${activeProvider} failed:`, providerErr);
+          // Do not leak secret keys in error logs or output
+          const sanitizedErr = sanitizeErrorMessage(errMsg, cleanUserKeys);
+          errors.push(`${activeProvider}: ${sanitizedErr}`);
+          console.error(`AI provider ${activeProvider} error`);
         }
       }
 
       return res.status(502).json({
-        error: `Не удалось получить ответ от ИИ (${errors.join(' | ')}). Попробуйте другого провайдера в настройках или кнопку «ChatGPT».`,
+        error: `Не удалось получить ответ от ИИ (${errors.join(' | ')}). Проверьте ключ в настройках или воспользуйтесь кнопкой «ChatGPT».`,
       });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Ошибка обращения к серверу ИИ';
-      console.error('AI error:', err);
-      return res.status(500).json({ error: msg });
+      console.error('AI error occurred');
+      return res.status(500).json({ error: 'Ошибка обращения к серверу ИИ' });
     }
   });
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
-    // Serve a clean no-WebSocket @vite/client shim when HMR is disabled so Vite 8 never opens a failing WS in iframe preview
     app.get('/@vite/client', (_req, res) => {
       res.type('application/javascript').send(`
 const sheetsMap = new Map();
@@ -375,13 +574,15 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath, {
-      setHeaders(res, file) {
-        if (['sw.js', 'index.html', 'registerSW.js', 'manifest.webmanifest'].includes(path.basename(file))) {
-          res.setHeader('Cache-Control', 'no-cache');
-        }
-      },
-    }));
+    app.use(
+      express.static(distPath, {
+        setHeaders(res, file) {
+          if (['sw.js', 'index.html', 'registerSW.js', 'manifest.webmanifest'].includes(path.basename(file))) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
       const indexHtml = path.join(distPath, 'index.html');
       if (fs.existsSync(indexHtml)) {
