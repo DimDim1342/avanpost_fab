@@ -238,7 +238,14 @@ export function App() {
   }, []);
 
   const revision = React.useRef(0);
-  const lastPresencePingRef = React.useRef(0);
+  const lastPresencePingRef = React.useRef({ profileId: '', at: 0 });
+  const pingIfDue = useCallback(async (target: UserProfile) => {
+    const now = Date.now();
+    const last = lastPresencePingRef.current;
+    if (last.profileId === target.profileId && now - last.at < 180_000) return;
+    lastPresencePingRef.current = { profileId: target.profileId, at: now };
+    await pushUserPresence(target, true);
+  }, []);
   const resetSession = useCallback(async () => {
     revision.current++;
     const fresh = createDefaultProfile();
@@ -342,8 +349,7 @@ export function App() {
 
         // Push user presence so freshly registered users show up right away
         if (current === revision.current && res.ok && updatedProf.nickname) {
-          lastPresencePingRef.current = Date.now();
-          await pushUserPresence(updatedProf, true);
+          await pingIfDue(updatedProf);
         }
 
         if (!silent) {
@@ -353,7 +359,7 @@ export function App() {
         setSyncingCloud(false);
       }
     },
-    [announcements, customDates, showToast, resetSession]
+      [announcements, customDates, showToast, resetSession, pingIfDue]
   );
 
   // Run initial cloud sync once unlocked & bootstrapped
@@ -371,13 +377,9 @@ export function App() {
   // Gentle presence heartbeat: at most once every 3 minutes while visible & online
   useEffect(() => {
     if (!bootstrapped || !profile.unlocked || !profile.session || !isOnline) return;
-    const HEARTBEAT_INTERVAL_MS = 180_000;
     const maybePing = () => {
       if (document.visibilityState !== 'visible') return;
-      const nowMs = Date.now();
-      if (nowMs - lastPresencePingRef.current < HEARTBEAT_INTERVAL_MS) return;
-      lastPresencePingRef.current = nowMs;
-      void pushUserPresence(profile, true);
+      void pingIfDue(profile);
     };
     const timer = setInterval(maybePing, 60_000);
     document.addEventListener('visibilitychange', maybePing);
@@ -385,7 +387,7 @@ export function App() {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', maybePing);
     };
-  }, [bootstrapped, profile, isOnline]);
+  }, [bootstrapped, profile, isOnline, pingIfDue]);
 
   const sending = React.useRef(false);
   const sendCloudMutation = useCallback(
