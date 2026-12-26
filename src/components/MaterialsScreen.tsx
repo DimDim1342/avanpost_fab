@@ -6,6 +6,7 @@ import {
   Copy,
   ExternalLink,
   Lightbulb,
+  PlayCircle,
   Plus,
   RefreshCw,
   Settings2,
@@ -15,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { AVANPOST_PROMPTS } from '../data/avanpostData';
+import { VideoGuideModal } from './VideoGuideModal';
 import { safeExternalUrl } from '../lib/safeUrl';
 import {
   IdeaItem,
@@ -78,6 +80,7 @@ export function MaterialsScreen({
 
   // Guide modal
   const [showGuideModal, setShowGuideModal] = useState(false);
+  const [showVideoGuide, setShowVideoGuide] = useState(false);
   const [guideTitle, setGuideTitle] = useState('');
   const [guideCategory, setGuideCategory] = useState('Пресс-служба');
   const [guideBody, setGuideBody] = useState('');
@@ -182,6 +185,15 @@ export function MaterialsScreen({
       {/* GUIDES SUBTAB */}
       {subTab === 'GUIDES' && (
         <div className="space-y-3">
+          <button
+            type="button"
+            onClick={() => setShowVideoGuide(true)}
+            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#22C55E] px-3 py-3.5 text-sm font-extrabold text-[#070B0D] hover:brightness-110"
+          >
+            <PlayCircle className="size-5 shrink-0" />
+            Смотреть видеогайд (08:52 · таймкоды)
+          </button>
+          {showVideoGuide && <VideoGuideModal onClose={() => setShowVideoGuide(false)} />}
           {isPrivileged && (
             <button
               type="button"

@@ -223,14 +223,17 @@ async function startServer() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=(self)');
 
-    if (process.env.NODE_ENV === 'production') {
+    const production = process.env.NODE_ENV === 'production';
+    if (production) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
 
     res.setHeader(
       'Content-Security-Policy',
       "default-src 'self'; " +
-        "script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
+        // Vite injects an inline React Refresh preamble in development.
+        `script-src 'self' https://vk.ru https://vk.com${production ? '' : " 'unsafe-inline'"}; ` +
+        "frame-src 'self' https://vk.ru https://vk.com https://vkvideo.ru; " +
         "style-src 'self' 'unsafe-inline'; " +
         "font-src 'self' data:; " +
         "img-src 'self' data: blob: https://*.googleusercontent.com; " +
