@@ -46,18 +46,68 @@ export function QrCodeDisplayModal({
 
   useEffect(() => {
     let active = true;
+    setDataUrl('');
+    setError('');
     const jsonStr = JSON.stringify(payload);
     QRCode.toDataURL(jsonStr, {
       width: 520,
-      margin: 2,
+      margin: 3,
       color: {
         dark: '#070B0D',
         light: '#FFFFFF',
       },
       errorCorrectionLevel: 'M',
     })
-      .then((url) => {
-        if (active) setDataUrl(url);
+        .then(async (url) => {
+          if (!active) return;
+          const image = new Image();
+          image.src = url;
+          try {
+            await image.decode();
+            if (!active) return;
+
+            const canvas = document.createElement('canvas');
+            canvas.width = 560;
+            canvas.height = 660;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              setDataUrl(url);
+              return;
+            }
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(image, 20, 20, 520, 520);
+
+            let heading: string;
+            let caption: string;
+            if (payload.type === 'AVANPOST_PROFILE_V1') {
+              heading = `${payload.avatarEmoji ? payload.avatarEmoji + ' ' : ''}${payload.nickname}`;
+              caption = payload.adminIssued
+                ? 'АВАНПОСТ • Передача профиля (15 мин)'
+                : 'АВАНПОСТ • Вход в профиль';
+            } else {
+              heading = 'Приглашение в Штаб';
+              caption = 'АВАНПОСТ • Выдал: ' + payload.issuedBy;
+            }
+
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = '#070B0D';
+            const maxWidth = canvas.width - 40;
+            let size = 30;
+            ctx.font = 'bold 30px sans-serif';
+            while (size > 18 && ctx.measureText(heading).width > maxWidth) {
+              size--;
+              ctx.font = `bold ${size}px sans-serif`;
+            }
+            ctx.fillText(heading, 280, 577, maxWidth);
+            ctx.font = '16px sans-serif';
+            ctx.fillStyle = '#4B5563';
+            ctx.fillText(caption, 280, 619, maxWidth);
+            setDataUrl(canvas.toDataURL('image/png'));
+          } catch {
+            if (active) setDataUrl(url);
+          }
       })
       .catch(() => {
         if (active) setError('Не удалось сформировать QR-код');
@@ -92,7 +142,7 @@ export function QrCodeDisplayModal({
 
         <div className="rounded-xl bg-white p-4 flex items-center justify-center">
           {dataUrl ? (
-            <img src={dataUrl} alt="QR-код Аванпоста" className="w-60 h-60 object-contain" />
+              <img src={dataUrl} alt="QR-код Аванпоста" className="w-64 h-auto object-contain" />
           ) : error ? (
             <p className="text-xs text-red-600 py-16">{error}</p>
           ) : (
