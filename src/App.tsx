@@ -95,6 +95,9 @@ export function App() {
 
   // Data collections
   const [customTemplates, setCustomTemplates] = useState<CollageTemplate[]>([]);
+  const [officialTemplates, setOfficialTemplates] = useState<CollageTemplate[]>([]);
+  const [missingTemplateIds, setMissingTemplateIds] = useState<string[]>([]);
+  const [publishingId, setPublishingId] = useState<string | null>(null);
   const [savedProjects, setSavedProjects] = useState<SavedProject[]>([]);
   const [tasks, setTasks] = useState<SquadTask[]>([]);
   const [roster, setRoster] = useState<RosterMember[]>([]);
@@ -161,6 +164,7 @@ export function App() {
       const [
         boot,
         storedTpls,
+        storedOfficial,
         storedProjs,
         storedTasks,
         storedRoster,
@@ -177,6 +181,7 @@ export function App() {
       ] = await Promise.all([
         bootstrapProfile(),
         kvGet<CollageTemplate[]>('custom_templates', []),
+        kvGet<CollageTemplate[]>('official_templates', []),
         listProjects(),
         kvGet<SquadTask[]>('squad_tasks', []),
         kvGet<RosterMember[]>('squad_roster', []),
@@ -202,6 +207,7 @@ export function App() {
       }
       setProfile(boot.profile);
       setCustomTemplates(storedTpls);
+      setOfficialTemplates(storedOfficial);
       setSavedProjects(storedProjs);
       if (storedEditorDraft) setEditorState(storedEditorDraft);
       setSongs(storedSongs.length ? storedSongs : DEFAULT_SONGS);
@@ -272,6 +278,10 @@ export function App() {
           return;
         }
         let updatedProf = targetProfile;
+        if (res.ok && res.templateIds) {
+          const known = new Set(officialTemplates.map(t => t.id));
+          setMissingTemplateIds(res.templateIds.filter(id => !known.has(id)));
+        }
         if (res.users) {
           setRoster(res.users);
           await kvSet('squad_roster', res.users);
@@ -359,7 +369,7 @@ export function App() {
         setSyncingCloud(false);
       }
     },
-      [announcements, customDates, showToast, resetSession, pingIfDue]
+    [announcements, customDates, showToast, resetSession, pingIfDue, officialTemplates]
   );
 
   // Run initial cloud sync once unlocked & bootstrapped
@@ -487,10 +497,58 @@ export function App() {
     });
   };
 
-  const allTemplates = useMemo(
-    () => [...customTemplates, ...BUILTIN_TEMPLATES],
-    [customTemplates]
-  );
+  const addOfficial = useCallback((template: CollageTemplate) => {
+    setOfficialTemplates(prev => prev.some(t => t.id === template.id) ? prev : [template, ...prev]);
+  }, []);
+
+  useEffect(() => {
+    if (officialTemplates.length) void kvSet('official_templates', officialTemplates);
+  }, [officialTemplates]);
+
+  // Only download new frames, without delaying the rest of the squad sync.
+  useEffect(() => {
+    if (!profile.unlocked || !profile.session || !isOnline || !missingTemplateIds.length) return;
+    let active = true;
+    const loadMissing = async () => {
+      for (const id of missingTemplateIds) {
+        if (!active) return;
+        const result = await postGasAction(profile, { action: 'template_get', templateId: id });
+        if (!active || result.expired) return;
+        if (result.ok && result.template?.id === id) addOfficial(result.template);
+        else showToast(result.error || 'Не удалось загрузить шаблон');
+      }
+    };
+    void loadMissing();
+    return () => { active = false; };
+  }, [missingTemplateIds, profile.session, profile.unlocked, isOnline, addOfficial, showToast]);
+
+  const publishTemplate = async (template: CollageTemplate) => {
+    if (publishingId || profile.role !== 'ADMIN') return;
+    if (!isOnline) return showToast('Для публикации нужен интернет');
+    if (!window.confirm(`Сделать «${template.name}» официальным? Шаблон увидит весь отряд.`)) return;
+    setPublishingId(template.id);
+    try {
+      const result = await postGasAction(profile, { action: 'template_publish', template });
+      if (result.expired) return await resetSession();
+      if (!result.ok || result.template?.id !== template.id) {
+        showToast(result.error || 'Штаб не подтвердил публикацию');
+        return;
+      }
+      addOfficial(result.template);
+      showToast('Шаблон опубликован для всего отряда');
+    } finally {
+      setPublishingId(null);
+    }
+  };
+
+  const allTemplates = useMemo(() => {
+    const published = new Set(officialTemplates.map(t => t.id));
+    if (templateFilter === 'MINE') {
+      return customTemplates.map(t => published.has(t.id) ? { ...t, isOfficialTemplate: true } : t);
+    }
+    const local = customTemplates.filter(t => !published.has(t.id));
+    return [...officialTemplates, ...local, ...BUILTIN_TEMPLATES];
+  }, [customTemplates, officialTemplates, templateFilter]);
 
   const unreadCount = useMemo(
     () => announcements.filter((a) => !a.readByMe).length,
@@ -663,6 +721,8 @@ export function App() {
         {activeTab === 'TEMPLATES' && (
           <TemplatesScreen
             templates={allTemplates}
+            onPublishTemplate={profile.role === 'ADMIN' ? publishTemplate : undefined}
+            publishingId={publishingId}
             savedProjects={savedProjects}
             activeFilter={templateFilter}
             onChangeFilter={setTemplateFilter}

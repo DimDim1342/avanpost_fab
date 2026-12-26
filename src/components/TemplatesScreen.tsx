@@ -199,6 +199,8 @@ export function TemplatesScreen({
   onDeleteProject,
   onAddCustomTemplate,
   onDeleteCustomTemplate,
+  onPublishTemplate,
+  publishingId,
   linkedTaskTitle,
   onClearLinkedTask,
 }: {
@@ -211,6 +213,8 @@ export function TemplatesScreen({
   onDeleteProject: (projectId: string) => void;
   onAddCustomTemplate: (tpl: CollageTemplate) => void;
   onDeleteCustomTemplate: (tplId: string) => void;
+  onPublishTemplate?: (tpl: CollageTemplate) => void;
+  publishingId: string | null;
   linkedTaskTitle?: string;
   onClearLinkedTask?: () => void;
 }) {
@@ -503,7 +507,7 @@ export function TemplatesScreen({
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
           {filteredTemplates.map((tpl) => {
-            const sourceLabel = tpl.isUserCustomTemplate ? 'Свой' : 'Базовый';
+            const sourceLabel = tpl.isOfficialTemplate ? 'Официальный' : tpl.isUserCustomTemplate ? 'Свой' : 'Базовый';
             const slotsCount = tpl.slots?.length || 1;
             const bottomMeta =
               tpl.slideCount > 1 ? `${slotsCount} фото • ${tpl.slideCount} сл.` : `${slotsCount} фото`;
@@ -516,7 +520,7 @@ export function TemplatesScreen({
                   <div className="flex items-center justify-between gap-1">
                     <span
                       className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
-                        tpl.isUserCustomTemplate
+                        tpl.isUserCustomTemplate && !tpl.isOfficialTemplate
                           ? 'bg-[#151D22] text-[#FF009D] border border-[#232F36]'
                           : 'bg-[#151D22] text-[#0BFF11] border border-[#232F36]'
                       }`}
@@ -526,6 +530,7 @@ export function TemplatesScreen({
                     {tpl.isUserCustomTemplate && (
                       <button
                         type="button"
+                        disabled={publishingId === tpl.id}
                         onClick={() => onDeleteCustomTemplate(tpl.id)}
                         className="p-1 rounded-md text-[#A7B5BC] hover:text-[#FF009D]"
                         aria-label="Удалить свой шаблон"
@@ -551,6 +556,16 @@ export function TemplatesScreen({
                       <ArrowRight className="w-3.5 h-3.5 text-[#0BFF11] group-hover:translate-x-0.5 transition" />
                     </div>
                   </button>
+                  {tpl.isUserCustomTemplate && !tpl.isOfficialTemplate && onPublishTemplate && (
+                    <button
+                      type="button"
+                      disabled={publishingId !== null}
+                      onClick={() => onPublishTemplate(tpl)}
+                      className="w-full min-h-10 rounded-lg border border-[#01A824] bg-[#151D22] px-2 py-2 text-xs font-bold text-[#0BFF11] disabled:opacity-50"
+                    >
+                      {publishingId === tpl.id ? 'Публикуем…' : 'Сделать официальным'}
+                    </button>
+                  )}
                 </div>
               </div>
             );

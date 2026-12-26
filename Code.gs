@@ -140,11 +140,29 @@ function doPost(e) {
       return json_({ok:false, expired:true, error:"Войдите по PIN или QR-коду Штаба"});
     }
     if (action === "verify_session") return json_({ok:true, verified:true});
+    if (action === "template_publish") {
+      if (!admin) throw Error("Требуются права администратора");
+      var tpl = officialTemplate_(data.template);
+      writeGitHubJson_(repo, token, "templates/" + tpl.id + ".json", tpl, "Publish template", true);
+      return json_({ok:true, template:tpl});
+    }
+    if (action === "template_get") {
+      if (!isTemplateId_(data.templateId)) throw Error("Некорректный шаблон");
+      var file = templateRequest_(repo, token, "/" + data.templateId + ".json");
+      if (file.getResponseCode() !== 200) throw Object.assign(Error("Ошибка загрузки шаблона"), {retry:true});
+      return json_({ok:true, template:JSON.parse(file.getContentText("UTF-8"))});
+    }
     if (action === "fetch_all") {
       var out = {ok:true, "users.json":users, "deleted_users.json":deleted};
       ["manifest.json","tasks.json","songs.json","guides.json","ideas.json","polls.json"].forEach(function(path) {
         out[path] = readGitHubJson_(repo, token, path);
       });
+      // A template catalog outage must not interrupt roster or task synchronization.
+      try {
+        out.templateIds = listTemplateIds_(repo, token);
+      } catch (err) {
+        out.templateIds = null;
+      }
       return json_(out);
     }
     if (["user_delete","issue_activation","user_update","preset","invite"].includes(action) && !admin) {
@@ -359,11 +377,11 @@ function readGitHubJson_(repo, token, path) {
   return JSON.parse(decoded || "null");
 }
 
-function writeGitHubJson_(repo, token, path, data, msg) {
+function writeGitHubJson_(repo, token, path, data, msg, createOnly) {
   var url = "https://api.github.com/repos/" + repo + "/contents/" + path;
   var headers = { "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json" };
-  if (!(path in revisions_)) readGitHubJson_(repo, token, path);
-  var sha = revisions_[path];
+  if (!createOnly && !(path in revisions_)) readGitHubJson_(repo, token, path);
+  var sha = createOnly ? null : revisions_[path];
   var payload = {
     message: msg || ("Avanpost update " + path),
     content: Utilities.base64Encode(JSON.stringify(data, null, 2), Utilities.Charset.UTF_8)
@@ -373,7 +391,47 @@ function writeGitHubJson_(repo, token, path, data, msg) {
     method: "put", contentType: "application/json", headers: headers,
     payload: JSON.stringify(payload), muteHttpExceptions: true
   });
+  if (createOnly && [409,422].includes(result.getResponseCode())) throw Error("Шаблон уже опубликован. Обновите данные Штаба.");
   if (![200,201].includes(result.getResponseCode())) throw Object.assign(Error("Ошибка записи"), {retry:true});
+}
+
+function isTemplateId_(id) {
+  return typeof id === "string" && /^custom_(png|grid)_\d{1,16}$/.test(id);
+}
+
+function officialTemplate_(tpl) {
+  if (!tpl || !isTemplateId_(tpl.id) || typeof tpl.name !== "string" || !tpl.name.trim() ||
+      typeof tpl.subtitle !== "string" || !["POST_COLLAGE","VK_CAROUSEL"].includes(tpl.mode) ||
+      !Number.isInteger(tpl.slideCount) || tpl.slideCount < 1 || tpl.slideCount > 5 ||
+      ![tpl.slideWidthPx, tpl.slideHeightPx].every(function(n) { return Number.isInteger(n) && n > 0 && n <= 5200; }) ||
+      !Array.isArray(tpl.slots) || !tpl.slots.length || !tpl.slots.every(function(slot) {
+        return slot && typeof slot.id === "string" && [slot.x, slot.y, slot.width, slot.height].every(Number.isFinite);
+      }) || !Array.isArray(tpl.defaultTexts) || tpl.defaultTexts.length) {
+    throw Error("Проверьте название и разметку шаблона");
+  }
+  if (tpl.id.startsWith("custom_png_") ?
+      !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(tpl.overlayUrl || "") : !!tpl.overlayUrl) {
+    throw Error("Для рамки нужен PNG с прозрачным фоном");
+  }
+  if (JSON.stringify(tpl).length > 12000000) throw Error("Уменьшите размер PNG и повторите публикацию");
+  return Object.assign({}, tpl, {isOfficialTemplate:true, isUserCustomTemplate:false});
+}
+
+// Keep each PNG in its own file. Raw responses also work above the inline content limit.
+function templateRequest_(repo, token, suffix) {
+  return UrlFetchApp.fetch("https://api.github.com/repos/" + repo + "/contents/templates" + suffix, {
+    headers: {Authorization:"Bearer " + token, Accept:suffix ? "application/vnd.github.raw+json" : "application/vnd.github+json"},
+    muteHttpExceptions:true
+  });
+}
+
+function listTemplateIds_(repo, token) {
+  var response = templateRequest_(repo, token, "");
+  if (response.getResponseCode() === 404) return [];
+  if (response.getResponseCode() !== 200) throw Error("Шаблоны недоступны");
+  return JSON.parse(response.getContentText()).map(function(entry) {
+    return entry.name.replace(/\.json$/, "");
+  }).filter(isTemplateId_).sort().reverse();
 }
 
 function sameOtherVotes_(oldVotes, newVotes, actorNick) {

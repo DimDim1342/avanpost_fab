@@ -1,5 +1,6 @@
 import { DEFAULT_ROSTER_URL } from './rosterUrl';
 import {
+  CollageTemplate,
   IdeaItem,
   PressGuide,
   RosterMember,
@@ -31,6 +32,8 @@ export const ROSTER_URL = import.meta.env.VITE_ROSTER_URL || DEFAULT_ROSTER_URL;
 
 interface CloudResponse {
   ok: boolean;
+  templateIds?: string[] | null;
+  template?: CollageTemplate;
   retry?: boolean;
   avatars?: string[];
   expired?: boolean;
@@ -75,6 +78,7 @@ export async function fetchAllCloudData(profile: UserProfile) {
     ok: data.ok && Array.isArray(data['users.json']),
     expired: data.expired,
     manifest: data['manifest.json'] || null,
+    templateIds: Array.isArray(data.templateIds) ? data.templateIds : null,
     users: normalizeUsersList(data['users.json']),
     tasks: normalizeTasksList(data['tasks.json']),
     songs: Array.isArray(data['songs.json']) ? data['songs.json'] : null,
