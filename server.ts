@@ -141,7 +141,7 @@ async function callOpenAiCompatibleProvider(params: {
 
   const resp = await fetch(params.endpoint, {
     method: 'POST',
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(60000),
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${params.apiKey}`,
@@ -725,7 +725,7 @@ async function startServer() {
               contents: { parts },
               config: {
                 systemInstruction: cleanSystemInstruction,
-                abortSignal: AbortSignal.timeout(30000),
+                abortSignal: AbortSignal.timeout(90000),
               },
             });
             rawText = (response.text ?? '').trim();
@@ -794,6 +794,16 @@ async function startServer() {
               if (parsed?.error?.status) type = parsed.error.status;
             } catch {
               /* not JSON */
+            }
+          }
+
+          if (!type) {
+            const rawMessage = providerErr instanceof Error ? providerErr.message : String(providerErr);
+            if (
+              (providerErr instanceof Error && (providerErr.name === 'AbortError' || providerErr.name === 'TimeoutError')) ||
+              /aborted|timed out/i.test(rawMessage)
+            ) {
+              type = 'TIMEOUT';
             }
           }
 
