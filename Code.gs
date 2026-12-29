@@ -39,7 +39,7 @@ function roster_(users) {
 }
 
 function doGet() {
-  return json_({ok:true, apiVersion:3});
+  return json_({ok:true, apiVersion:4});
 }
 
 function sessionSignature_(props, id, expires, pin) {
@@ -139,7 +139,7 @@ function doPost(e) {
     if (action !== "register" && !validSession_(props, actor, data.session)) {
       return json_({ok:false, expired:true, error:"Войдите по PIN или QR-коду Штаба"});
     }
-    if (action === "verify_session") return json_({ok:true, verified:true});
+    if (action === "verify_session") return json_({ok:true, verified:true, role:actor.role});
     if (action === "template_publish") {
       if (!admin) throw Error("Требуются права администратора");
       var tpl = officialTemplate_(data.template);
@@ -154,7 +154,7 @@ function doPost(e) {
     }
     if (action === "fetch_all") {
       var out = {ok:true, "users.json":users, "deleted_users.json":deleted};
-      ["manifest.json","tasks.json","songs.json","guides.json","ideas.json","polls.json"].forEach(function(path) {
+      ["manifest.json","tasks.json","songs.json","guides.json","video_guides.json","ideas.json","polls.json"].forEach(function(path) {
         out[path] = readGitHubJson_(repo, token, path);
       });
       // A template catalog outage must not interrupt roster or task synchronization.
@@ -278,13 +278,59 @@ function doPost(e) {
       }
       return json_({ok:true, user:member});
     }
-    if (["songs_replace","guides_replace","announcement_push"].includes(action) && !admin && actor.role !== "TRUSTED") {
+    if (["songs_replace","guides_replace","video_guides_replace","announcement_push"].includes(action) && !admin && actor.role !== "TRUSTED") {
       throw Error("Недостаточно прав");
     }
-    if (action === "task_update" && data.task) {
+    if (action === "video_guides_replace" && Array.isArray(data.videoGuides)) {
+      writeGitHubJson_(repo, token, "video_guides.json", data.videoGuides, "Update video guides");
+    } else if (action === "task_claim" || action === "task_review_update") {
+      updateJsonList_(repo, token, "tasks.json", function(list) {
+        var inputTask = data.task || {};
+        var task = list.find(function(t) { return t.id === (data.taskId || inputTask.id); });
+        if (!task) throw Error("Обновите список задач");
+        if (action === "task_claim") {
+          if (task.assigneeProfileId || task.assigneeNickname || !["Свободна","OPEN"].includes(task.status)) {
+            throw Error("Задача уже занята");
+          }
+          task.assigneeProfileId = data.actorId;
+          task.assigneeNickname = actor.nickname;
+          task.status = "Взял";
+        } else {
+          var version = Number(task.submissionVersion || 0);
+          var submit = inputTask.reviewStatus === "PENDING_REVIEW";
+          if (Number(inputTask.submissionVersion || 0) !== version + (submit ? 1 : 0)) throw Error("Обновите версию задания");
+          if (submit) {
+            var owner = task.assigneeProfileId ? task.assigneeProfileId === data.actorId : task.assigneeNickname === actor.nickname;
+            if (!owner && !admin && actor.role !== "TRUSTED") throw Error("Сдать работу может исполнитель");
+            if (["APPROVED","PENDING_REVIEW"].includes(task.reviewStatus) || task.status === "Готово") throw Error("Работа уже сдана");
+            task.submissionVersion = version + 1;
+            task.submissionComment = String(inputTask.submissionComment || "");
+            task.submittedByProfileId = data.actorId;
+            task.submittedAtMs = Date.now();
+            task.vkPostUrl = String(inputTask.vkPostUrl || "");
+          } else {
+            if (!admin && actor.role !== "TRUSTED") throw Error("Проверку проводит Штаб");
+            if (task.reviewStatus !== "PENDING_REVIEW" || !["APPROVED","CHANGES_REQUESTED"].includes(inputTask.reviewStatus)) throw Error("Обновите статус задания");
+            task.reviewerComment = String(inputTask.reviewerComment || "").trim();
+            if (inputTask.reviewStatus === "CHANGES_REQUESTED" && !task.reviewerComment) throw Error("Укажите необходимые правки");
+            task.reviewedByNickname = actor.nickname;
+            task.reviewedAtMs = Date.now();
+          }
+          task.reviewStatus = inputTask.reviewStatus;
+          task.status = task.reviewStatus === "APPROVED" ? "Готово" : "В работе";
+        }
+        task.updatedAtMs = Date.now();
+        return list;
+      });
+    } else if (action === "task_update" && data.task) {
       updateJsonList_(repo, token, "tasks.json", function(list) {
         var idx = list.findIndex(function(t) { return t.id === data.task.id; });
         var isPrivileged = admin || actor.role === "TRUSTED";
+        var previous = list[idx] || {};
+        if ((data.task.reviewStatus || "NONE") !== (previous.reviewStatus || "NONE") ||
+            Number(data.task.submissionVersion || 0) !== Number(previous.submissionVersion || 0)) {
+          throw Error("Статус проверки изменился. Обновите список задач");
+        }
         if (!isPrivileged) {
           if (data.task.assigneeProfileId && String(data.task.assigneeProfileId) !== data.actorId) {
             throw Error("Недостаточно прав");

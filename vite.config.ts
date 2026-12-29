@@ -11,7 +11,10 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.ts',
+        registerType: 'prompt',
         includeAssets: [
           'icons/apple-touch-icon-180.png',
           'icons/icon-192.png',
@@ -53,9 +56,7 @@ export default defineConfig(() => {
             },
           ],
         },
-        workbox: {
-          cleanupOutdatedCaches: true,
-          navigateFallbackDenylist: [/^\/api\//],
+        injectManifest: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,ttf,woff,woff2}'],
         },

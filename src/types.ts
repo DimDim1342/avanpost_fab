@@ -1,12 +1,34 @@
 export type UserRole = 'MEMBER' | 'TRUSTED' | 'ADMIN';
 
-export type BottomTabId = 'TEMPLATES' | 'AI' | 'TASKS' | 'MATERIALS';
+// Stage 01: Explicit session lifecycle
+export type SessionStatus =
+  | 'LOADING'
+  | 'AUTHENTICATED'
+  | 'OFFLINE_ALLOWED'
+  | 'EXPIRED'
+  | 'SIGNED_OUT';
+
+// Stage 03: Primary 4-tab navigation (legacy TEMPLATES/AI mapped cleanly into CREATE)
+export type BottomTabId = 'HOME' | 'CREATE' | 'TASKS' | 'MATERIALS';
+export type LegacyTabId = BottomTabId | 'TEMPLATES' | 'AI';
+export type CreateSubViewId = 'HUB' | 'TEMPLATES' | 'PROJECTS' | 'AI' | 'TOOLS';
 export type TasksSubTabId = 'FEED' | 'CALENDAR' | 'STAFF';
 export type MaterialsSubTabId = 'GUIDES' | 'RESOURCES' | 'NOTES';
-export type TemplateFilterId = 'ALL' | 'MINE' | 'COLLAGES' | 'CAROUSEL' | 'PROJECTS';
-export type TaskFilterId = 'ALL' | 'FREE' | 'MY' | 'IN_PROGRESS' | 'DONE';
+export type TemplateFilterId = 'ALL' | 'OFFICIAL' | 'MINE' | 'COLLAGES' | 'CAROUSEL' | 'PROJECTS';
+export type TaskFilterId = 'MY' | 'FREE' | 'ALL' | 'IN_PROGRESS' | 'REVIEW' | 'DONE';
 export type TaskStatus = 'Свободна' | 'Взял' | 'В работе' | 'Готово';
+export type TaskReviewStatus = 'NONE' | 'PENDING_REVIEW' | 'CHANGES_REQUESTED' | 'APPROVED';
 export type TaskOrigin = 'CALENDAR' | 'STAFF' | 'IDEA';
+
+export interface LastProfileHint {
+  profileId: string;
+  nickname: string;
+  avatarEmoji: string;
+  avatarPhotoDataUrl?: string;
+  role: UserRole;
+  gasUrl?: string;
+  repoSlug?: string;
+}
 
 export interface UserProfile {
   profileId: string;
@@ -20,9 +42,9 @@ export interface UserProfile {
   phone?: string;
   phoneEncrypted?: string;
   pinHash: string;
-  session?: string;
   gasUrl: string;
   repoSlug: string;
+  session?: string;
   unlocked: boolean;
   isBlocked?: boolean;
   updatedAt: number;
@@ -111,6 +133,7 @@ export interface SlotPhotoState {
 }
 
 export interface EditorState {
+  ownerProfileId?: string;
   projectId: string;
   projectName: string;
   template: CollageTemplate;
@@ -138,6 +161,7 @@ export interface EditorState {
 }
 
 export interface SavedProject {
+  ownerProfileId?: string;
   projectId: string;
   projectName: string;
   template: CollageTemplate;
@@ -158,6 +182,7 @@ export interface SquadTask {
   description: string;
   dueDateLabel?: string;
   dueTimestampMs?: number;
+  hasExactTime?: boolean;
   origin: TaskOrigin;
   calendarEventId?: string;
   linkedTemplateId?: string;
@@ -167,6 +192,16 @@ export interface SquadTask {
   assigneeProfileId?: string;
   createdBy: string;
   vkPostUrl?: string;
+  // Stage 11: Optional review & rework contract fields (backwards compatible)
+  reviewStatus?: TaskReviewStatus;
+  submissionVersion?: number;
+  submissionComment?: string;
+  submittedByProfileId?: string;
+  submittedAtMs?: number;
+  reviewerComment?: string;
+  reviewedByNickname?: string;
+  reviewedAtMs?: number;
+  deadlineVersion?: number;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -198,10 +233,40 @@ export interface PressGuide {
   title: string;
   category: string;
   videoUrl?: string;
+  videoChapterId?: string;
   body: string;
   author: string;
   readByNicknames: string[];
   likedByNicknames: string[];
+  updatedAtMs: number;
+}
+
+export interface VideoChapterItem {
+  id: string;
+  number: string;
+  timeSec: number;
+  timeLabel: string;
+  title: string;
+  group: 'start' | 'content' | 'hub' | 'bonus';
+  summary?: string;
+  points?: string[];
+  rule?: string;
+  legacyUiWarning?: boolean;
+  linkedLessonId?: string;
+}
+
+export interface VideoGuideItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  durationLabel: string;
+  vkWatchUrl: string;
+  vkEmbedUrl: string;
+  rawTimecodesText?: string;
+  chapters: VideoChapterItem[];
+  hasChecklist?: boolean;
+  isDefault?: boolean;
+  author?: string;
   updatedAtMs: number;
 }
 
@@ -223,6 +288,7 @@ export interface SquadPoll {
 
 export interface PersonalNote {
   id: string;
+  ownerProfileId?: string;
   title: string;
   body: string;
   url?: string;
@@ -231,10 +297,11 @@ export interface PersonalNote {
 
 export interface SquadAnnouncement {
   id: string;
-  kind: 'SYSTEM' | 'PRESS' | 'DEADLINE';
+  kind: 'SYSTEM' | 'PRESS' | 'DEADLINE' | 'TASK_EVENT';
   title: string;
   body: string;
   actionUrl?: string;
+  taskId?: string;
   createdAtMs: number;
   readByMe?: boolean;
 }
@@ -252,6 +319,7 @@ export interface AiChatMessage {
 export interface SyncQueueItem {
   ownerId?: string;
   id: string;
+  ownerProfileId?: string;
   kind: string;
   label: string;
   payload: unknown;
@@ -261,14 +329,74 @@ export interface SyncQueueItem {
 
 export type AiProviderId = 'auto' | 'gemini' | 'groq' | 'openrouter' | 'mistral';
 
+export interface PushCategoryPreferences {
+  assigned: boolean;
+  deadlineChanged: boolean;
+  due24h: boolean;
+  due2h: boolean;
+  reviewUpdates: boolean;
+  freeTasks: boolean;
+  officialTemplates: boolean;
+}
+
 export interface AppSettings {
   isLiteMode: boolean;
+  isLiteModeExplicit?: boolean;
+  alwaysShowAllTools?: boolean;
+  tipsEnabled?: boolean;
   defaultExportFormat: 'JPEG_PHOTO' | 'PNG_FILE';
   aiProvider?: AiProviderId;
   geminiModel: 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite';
   topicGuardEnabled: boolean;
   customTrainingContext: string;
   notificationsEnabled: boolean;
+  pushCategories: PushCategoryPreferences;
+  pushPromptDismissedCount?: number;
+  pushPromptSnoozeUntilMs?: number;
+  pushPromptNeverAsk?: boolean;
   appBuildCode: number;
   appVersionName: string;
+}
+
+export interface LessonProgressRecord {
+  lessonId: string;
+  version: number;
+  completed: boolean;
+  skipped: boolean;
+  currentStep: number;
+  updatedAtMs: number;
+}
+
+export interface TipAndWhatsNewState {
+  lastTipDateKey?: string;
+  lastTipId?: string;
+  dismissedTipDateKey?: string;
+  seenWhatsNewVersions: Record<string, string>;
+  onboardingDismissed?: boolean;
+}
+
+// Optional bridge events emitted only when Studio Workbench is mounted in AI Studio
+export interface StudioBridgeAction {
+  type:
+    | 'SWITCH_ROLE'
+    | 'SET_OFFLINE_SIM'
+    | 'TRIGGER_EXPIRED'
+    | 'NAVIGATE'
+    | 'OPEN_GUIDE'
+    | 'OPEN_STORY'
+    | 'OPEN_PROFILE'
+    | 'OPEN_NOTIFICATIONS'
+    | 'OPEN_ACCESS'
+    | 'OPEN_WIZARD'
+    | 'OPEN_EDITOR'
+    | 'OPEN_STAFF'
+    | 'OPEN_VIDEO_GUIDE';
+  role?: UserRole | 'GUEST' | 'FAMILIAR_PIN';
+  offline?: boolean;
+  tab?: BottomTabId;
+  createSubView?: CreateSubViewId;
+  tasksSubTab?: TasksSubTabId;
+  materialsSubTab?: MaterialsSubTabId;
+  lessonId?: string;
+  videoGuideId?: string;
 }

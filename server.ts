@@ -1,3 +1,4 @@
+import { createPushService } from './server/pushService.ts';
 import { DEFAULT_ROSTER_URL } from './src/lib/rosterUrl.ts';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
@@ -276,11 +277,251 @@ async function startServer() {
 
   app.use(express.json({ limit: '15mb' }));
 
+  const pushService = createPushService(__dirname);
+  const deadlineTimer = setInterval(() => {
+    pushService.runDeadlineTick().catch((err) => {
+      console.error('Deadline scheduler tick error:', err);
+    });
+  }, 5 * 60 * 1000);
+  deadlineTimer.unref();
+
+
+  app.use('/api/push', async (req, res, next) => {
+    if (req.path === '/vapid-public-key') return next();
+    const actorId = req.get('X-Profile-Id');
+    const session = req.get('X-Session');
+    const target = req.body?.profileId || req.query.profileId;
+    if (!actorId || !session || (target && target !== actorId)) {
+      return res.status(401).json({ ok: false, error: 'Войдите в профиль' });
+    }
+    try {
+      const check = await fetch(process.env.VITE_ROSTER_URL || DEFAULT_ROSTER_URL, {
+        method: 'POST', signal: AbortSignal.timeout(20000),
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'verify_session', actorId, session }),
+      });
+      const result = await check.json();
+      if (!check.ok || !result.ok || !result.verified) return res.sendStatus(401);
+      const staff = ['ADMIN', 'MASTER', 'TRUSTED'].includes(result.role);
+      if (req.path === '/sync-tasks' && !staff) return res.sendStatus(403);
+      if (req.path === '/events' && !staff && req.body?.eventType !== 'SUBMITTED_FOR_REVIEW') return res.sendStatus(403);
+      next();
+    } catch {
+      return res.sendStatus(503);
+    }
+  });
+
+  app.get('/api/push/vapid-public-key', (_req, res) => {
+    res.json({ ok: true, publicKey: pushService.publicKey });
+  });
+
+  app.get('/api/push/status', (req, res) => {
+    const profileId = String(req.query.profileId || '').trim();
+    const endpoint = String(req.query.endpoint || '').trim();
+    if (!profileId) {
+      return res.status(400).json({ ok: false, error: 'Не указан profileId' });
+    }
+    return res.json({ ok: true, ...pushService.getStatus(profileId, endpoint || undefined) });
+  });
+
+  app.post('/api/push/subscribe', (req, res) => {
+    const { profileId, deviceLabel, subscription, categories } = req.body ?? {};
+    const result = pushService.upsertSubscription({
+      profileId,
+      deviceLabel,
+      subscription,
+      categories,
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({ ok: false, error: result.error });
+    }
+    return res.json(result);
+  });
+
+  app.post('/api/push/unsubscribe', (req, res) => {
+    const { profileId, endpoint, subscriptionId } = req.body ?? {};
+    const result = pushService.unsubscribeDevice({ profileId, endpoint, subscriptionId });
+    if (!result.ok) {
+      return res.status(400).json(result);
+    }
+    return res.json(result);
+  });
+
+  app.post('/api/push/test', async (req, res) => {
+    const { profileId, endpoint } = req.body ?? {};
+    if (!profileId) {
+      return res.status(400).json({ ok: false, error: 'Не указан profileId' });
+    }
+    const result = await pushService.sendTestNotification(String(profileId), endpoint ? String(endpoint) : undefined);
+    if (!result.ok) {
+      return res.status(400).json(result);
+    }
+    return res.json({ ok: true, status: 'Отправлено в службу доставки' });
+  });
+
+  app.post('/api/push/sync-tasks', (req, res) => {
+    const tasks = Array.isArray(req.body?.tasks) ? req.body.tasks : [];
+    pushService.syncTrackedTasks(tasks);
+    return res.json({ ok: true, tracked: tasks.length });
+  });
+
+  app.post('/api/push/events', async (req, res) => {
+    const { taskId, eventType, recipientProfileIds, title, body, version } = req.body ?? {};
+    if (!taskId || !eventType || !Array.isArray(recipientProfileIds)) {
+      return res.status(400).json({ ok: false, error: 'Некорректное событие уведомления' });
+    }
+    const result = await pushService.dispatchTaskEvent({
+      taskId: String(taskId),
+      eventType,
+      recipientProfileIds: recipientProfileIds.map(String),
+      title: String(title || 'АВАНПОСТ'),
+      body: String(body || ''),
+      version: version ?? 1,
+    });
+    return res.json(result);
+  });
+  const VK_ALLOWED_HOSTS = new Set([
+    'vk.com',
+    'www.vk.com',
+    'm.vk.com',
+    'vk.ru',
+    'www.vk.ru',
+    'm.vk.ru',
+    'vkvideo.ru',
+    'www.vkvideo.ru',
+    'm.vkvideo.ru',
+  ]);
+
+  const decodeHtmlEntities = (raw: string): string => {
+    return String(raw || '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/&quot;/g, '"')
+      .replace(/&#0?39;|&apos;/g, "'")
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&#(\d+);/g, (_m, dec) => {
+        const code = Number(dec);
+        return Number.isFinite(code) && code > 0 && code < 0x10ffff ? String.fromCodePoint(code) : '';
+      })
+      .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+        const code = parseInt(hex, 16);
+        return Number.isFinite(code) && code > 0 && code < 0x10ffff ? String.fromCodePoint(code) : '';
+      });
+  };
+
+  const extractMetaTag = (html: string, attrName: string, attrValue: string): string => {
+    const escaped = attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re1 = new RegExp(`<meta[^>]*${attrName}=["']${escaped}["'][^>]*content=["']([^"']*)["'][^>]*>`, 'i');
+    const m1 = html.match(re1);
+    if (m1?.[1]) return decodeHtmlEntities(m1[1]).trim();
+    const re2 = new RegExp(`<meta[^>]*content=["']([^"']*)["'][^>]*${attrName}=["']${escaped}["'][^>]*>`, 'i');
+    const m2 = html.match(re2);
+    if (m2?.[1]) return decodeHtmlEntities(m2[1]).trim();
+    return '';
+  };
+
+  app.get('/api/vk/video-meta', async (req, res) => {
+    try {
+      const rawUrl = String(req.query.url || '').trim();
+      if (!rawUrl) {
+        return res.status(400).json({ ok: false, error: 'Укажите ссылку на видео ВКонтакте.' });
+      }
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`);
+      } catch {
+        return res.status(400).json({ ok: false, error: 'Некорректный формат ссылки.' });
+      }
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return res.status(400).json({ ok: false, error: 'Поддерживаются только HTTPS-ссылки ВК.' });
+      }
+      if (parsed.username || parsed.password || parsed.port) {
+        return res.status(400).json({ ok: false, error: 'Недопустимые параметры URL.' });
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (!VK_ALLOWED_HOSTS.has(host)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Разрешены только ссылки с доменов vk.com, vk.ru и vkvideo.ru.',
+        });
+      }
+      parsed.protocol = 'https:';
+
+      const resp = await fetch(parsed.toString(), {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; AvanpostBot/1.0)',
+          'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.5',
+        },
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+      });
+
+      const finalHost = new URL(resp.url || parsed.toString()).hostname.toLowerCase();
+      if (!VK_ALLOWED_HOSTS.has(finalHost)) {
+        return res.status(400).json({ ok: false, error: 'Перенаправление вело за пределы доменов ВК.' });
+      }
+      if (!resp.ok) {
+        return res.status(502).json({
+          ok: false,
+          error: `ВКонтакте ограничил автоматическое чтение (HTTP ${resp.status}). Вставьте название и таймкоды вручную ниже.`,
+        });
+      }
+
+      const rawHtml = await resp.text();
+      const html = rawHtml.slice(0, 260_000);
+
+      const ogTitle = extractMetaTag(html, 'property', 'og:title');
+      const pageTitleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const title = (ogTitle || (pageTitleMatch ? decodeHtmlEntities(pageTitleMatch[1]).trim() : '')).replace(
+        /\s*\|\s*(ВКонтакте|VK Видео|VK Video).*$/i,
+        ''
+      );
+
+      const description =
+        extractMetaTag(html, 'property', 'og:description') ||
+        extractMetaTag(html, 'name', 'description') ||
+        '';
+
+      const durationRaw =
+        extractMetaTag(html, 'property', 'video:duration') ||
+        extractMetaTag(html, 'property', 'og:video:duration');
+      const durationSec = Number.isFinite(Number(durationRaw)) && Number(durationRaw) > 0 ? Number(durationRaw) : null;
+
+      const timecodeLines = description
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => /(?:^|\s)\d{1,2}:\d{2}(?::\d{2})?(?:\s|[-–—]|$)/.test(l));
+
+      if (!title && !description) {
+        return res.status(502).json({
+          ok: false,
+          error: 'ВК не вернул открытое описание для этой ссылки (возможно, видео в закрытой группе). Вставь таймкоды вручную.',
+        });
+      }
+
+      return res.json({
+        ok: true,
+        title,
+        description,
+        timecodeLines,
+        durationSec,
+      });
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось загрузить метаданные видео ВК',
+      });
+    }
+  });
   app.get('/api/health', (_req, res) => {
     const providers = getAvailableProviders();
     res.json({
       ok: true,
       hasGeminiKey: providers.gemini,
+      revision: process.env.RENDER_GIT_COMMIT?.slice(0, 7),
+      pushReady: Boolean(pushService.publicKey),
       providers,
     });
   });

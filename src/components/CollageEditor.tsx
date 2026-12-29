@@ -3,13 +3,16 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   Brush,
+  CheckSquare,
   Download,
   ImagePlus,
   Layout,
   Palette,
   RotateCw,
   Save,
+  Send,
   Share2,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Type,
@@ -18,11 +21,12 @@ import {
 } from 'lucide-react';
 import { PALETTE, TEXT_BACKDROPS, TEXT_FONTS } from '../data/avanpostData';
 import {
+  createInitialEditorState,
   exportSlidesOffscreen,
   fileToDataUrl,
   renderCollageToCanvas,
 } from '../lib/canvasEditor';
-import { EditorState, TextOverlay } from '../types';
+import { CollageTemplate, EditorState, TextOverlay, UserProfile } from '../types';
 
 const TONE_PRESETS: Array<{ id: string; label: string; b: number; c: number; s: number }> = [
   { id: 'NONE', label: 'Оригинал', b: 0, c: 1, s: 1 },
@@ -34,19 +38,29 @@ const TONE_PRESETS: Array<{ id: string; label: string; b: number; c: number; s: 
 export function CollageEditor({
   editorState,
   isLiteMode,
+  alwaysShowAllTools,
   defaultExportFormat,
+  profile,
+  availableTemplates = [],
+  onToggleAllTools,
   onChangeState,
   onSaveProject,
   onBack,
+  onReturnToTask,
   onSendToAiWithPhoto,
   onShowToast,
 }: {
   editorState: EditorState;
   isLiteMode: boolean;
+  alwaysShowAllTools?: boolean;
   defaultExportFormat: 'JPEG_PHOTO' | 'PNG_FILE';
+  profile: UserProfile;
+  availableTemplates?: CollageTemplate[];
+  onToggleAllTools?: (next: boolean) => void;
   onChangeState: React.Dispatch<React.SetStateAction<EditorState | null>>;
-  onSaveProject: (state: EditorState) => void;
+  onSaveProject: (state: EditorState) => Promise<{ ok: boolean; error?: string }> | void;
   onBack: () => void;
+  onReturnToTask?: (taskId: string) => void;
   onSendToAiWithPhoto: (imageDataUrl: string, captionHint: string) => void;
   onShowToast: (msg: string) => void;
 }) {
@@ -66,9 +80,15 @@ export function CollageEditor({
 
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportFormat, setExportFormat] = useState<'JPEG_PHOTO' | 'PNG_FILE'>(defaultExportFormat);
-  const [exportSlides, setExportSlides] = useState<Array<{ blob: Blob | null; dataUrl: string; fileName: string; mime: string }>>([]);
+  const [exportSlides, setExportSlides] = useState<
+    Array<{ blob: Blob | null; dataUrl: string; fileName: string; mime: string }>
+  >([]);
   const [exportBusy, setExportBusy] = useState(false);
+  const [savingProject, setSavingProject] = useState(false);
+  const [pendingSwitchTpl, setPendingSwitchTpl] = useState<CollageTemplate | null>(null);
+  const [showTplPicker, setShowTplPicker] = useState(false);
 
+  const effectiveProTools = !isLiteMode || Boolean(alwaysShowAllTools);
   const tpl = editorState.template;
   const totalRatio = (tpl.slideWidthPx * Math.max(1, tpl.slideCount)) / Math.max(1, tpl.slideHeightPx);
 
@@ -116,7 +136,6 @@ export function CollageEditor({
       return;
     }
 
-    // Check text overlay hit first
     const hitText = [...editorState.textOverlays]
       .reverse()
       .find((t) => Math.abs(t.xFraction - nx) < 0.16 && Math.abs(t.yFraction - ny) < 0.08);
@@ -137,7 +156,6 @@ export function CollageEditor({
       return;
     }
 
-    // Check slot hit
     const hitSlot = (tpl.slots || []).find(
       (s) => nx >= s.x && nx <= s.x + s.width && ny >= s.y && ny <= s.y + s.height
     );
@@ -148,12 +166,24 @@ export function CollageEditor({
         updateState((prev) => {
           const stateA = prev.slotStates[srcA];
           const stateB = prev.slotStates[srcB];
+          const emptySlot = (id: string) => ({
+            slotId: id,
+            src: null,
+            scale: 1,
+            offsetX: 0,
+            offsetY: 0,
+            rotationDegrees: 0,
+            brightness: 0,
+            contrast: 1,
+            saturation: 1,
+            tonePreset: 'NONE',
+          });
           return {
             ...prev,
             slotStates: {
               ...prev.slotStates,
-              [srcA]: { ...(stateB || { slotId: srcA, src: null, scale: 1, offsetX: 0, offsetY: 0, rotationDegrees: 0, brightness: 0, contrast: 1, saturation: 1, tonePreset: 'NONE' }), slotId: srcA },
-              [srcB]: { ...(stateA || { slotId: srcB, src: null, scale: 1, offsetX: 0, offsetY: 0, rotationDegrees: 0, brightness: 0, contrast: 1, saturation: 1, tonePreset: 'NONE' }), slotId: srcB },
+              [srcA]: { ...(stateB || emptySlot(srcA)), slotId: srcA },
+              [srcB]: { ...(stateA || emptySlot(srcB)), slotId: srcB },
             },
             swapSourceSlotId: null,
             selectedSlotId: srcB,
@@ -259,6 +289,7 @@ export function CollageEditor({
 
   const handleSingleSlotPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !editorState.selectedSlotId) return;
     const slotId = editorState.selectedSlotId;
     const dataUrl = await fileToDataUrl(file);
@@ -287,11 +318,11 @@ export function CollageEditor({
         },
       },
     }));
-    e.target.value = '';
   };
 
   const handleMultiPhotoFill = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
+    e.target.value = '';
     if (!files.length) return;
     const urls = await Promise.all(files.slice(0, tpl.slots.length).map((f) => fileToDataUrl(f)));
     updateState((prev) => {
@@ -321,7 +352,46 @@ export function CollageEditor({
       return { ...prev, slotStates: nextSlots, hasUserEdits: true };
     });
     onShowToast(`Загружено кадров: ${urls.length}`);
-    e.target.value = '';
+  };
+
+  const applyTemplateSwitch = (nextTpl: CollageTemplate) => {
+    const currentPhotos = tpl.slots
+      .map((s) => editorState.slotStates[s.id]?.src)
+      .filter(Boolean) as string[];
+    const fresh = createInitialEditorState(nextTpl, null, false, editorState.linkedTaskId || null);
+    const nextSlots = { ...fresh.slotStates };
+    nextTpl.slots.forEach((slot, idx) => {
+      if (currentPhotos[idx]) {
+        nextSlots[slot.id] = { ...nextSlots[slot.id], src: currentPhotos[idx] };
+      }
+    });
+    onChangeState({
+      ...fresh,
+      projectId: editorState.projectId,
+      projectName: editorState.projectName,
+      postCaptionText: editorState.postCaptionText,
+      textOverlays: editorState.textOverlays,
+      slotStates: nextSlots,
+      hasUserEdits: true,
+    });
+    setPendingSwitchTpl(null);
+    setShowTplPicker(false);
+    onShowToast(`Рамка изменена: ${nextTpl.name}`);
+  };
+
+  const handleExplicitSave = async () => {
+    if (savingProject) return;
+    setSavingProject(true);
+    try {
+      const res = await onSaveProject(editorState);
+      if (res && res.ok === false) {
+        onShowToast(res.error || 'Не удалось сохранить проект');
+      } else {
+        onShowToast('Проект сохранён на устройстве');
+      }
+    } finally {
+      setSavingProject(false);
+    }
   };
 
   const handleOpenExport = async (fmt = exportFormat) => {
@@ -342,6 +412,14 @@ export function CollageEditor({
     a.click();
   };
 
+  const handleSaveAllToPhone = () => {
+    if (!exportSlides.length) return;
+    exportSlides.forEach((s, idx) => {
+      setTimeout(() => handleDownloadSlide(s), idx * 140);
+    });
+    onShowToast(exportSlides.length > 1 ? `Скачиваем ${exportSlides.length} слайдов` : 'Фото сохранено в телефон');
+  };
+
   const handleNativeShare = async () => {
     if (!exportSlides.length) return;
     const files = exportSlides
@@ -354,13 +432,16 @@ export function CollageEditor({
           text: editorState.postCaptionText || editorState.projectName,
           files,
         });
+        onShowToast('Готово!');
         return;
-      } catch {
-        // User cancelled or unsupported
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          onShowToast('Поделиться отменено — можно скачать файлы ниже');
+          return;
+        }
       }
     }
-    exportSlides.forEach((s) => handleDownloadSlide(s));
-    onShowToast('Слайды сохранены');
+    handleSaveAllToPhone();
   };
 
   const selectedSlotState = editorState.selectedSlotId
@@ -395,7 +476,7 @@ export function CollageEditor({
   const toolTabs: Array<{ id: EditorState['activeToolTab']; label: string; icon: React.ReactNode }> = [
     { id: 'PHOTOS', label: 'Фото', icon: <ImagePlus className="w-3.5 h-3.5" /> },
     { id: 'TEXT', label: 'Текст', icon: <Type className="w-3.5 h-3.5" /> },
-    ...(!isLiteMode
+    ...(effectiveProTools
       ? [{ id: 'INVERSION' as const, label: 'Инверсия', icon: <Brush className="w-3.5 h-3.5" /> }]
       : []),
     { id: 'LAYOUT', label: 'Макет', icon: <Layout className="w-3.5 h-3.5" /> },
@@ -403,40 +484,43 @@ export function CollageEditor({
 
   return (
     <div className="min-h-dvh bg-[#070B0D] text-white flex flex-col">
-      {/* Top editor bar */}
-      <header className="sticky top-0 z-30 border-b border-[#232F36] bg-[#0E1417]/95 backdrop-blur px-3 py-2.5 flex items-center justify-between gap-2">
+      {/* Compact mobile header (Stage 07) */}
+      <header className="sticky top-0 z-30 border-b border-[#232F36] bg-[#0E1417]/95 backdrop-blur px-2.5 py-2 flex items-center justify-between gap-1.5">
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[#151D22] border border-[#232F36] px-2.5 py-1.5 text-xs font-bold text-white"
+          className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center gap-1 rounded-xl bg-[#151D22] border border-[#232F36] px-2.5 text-xs font-bold text-white shrink-0"
+          aria-label="Назад"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span className="hidden sm:inline">Назад</span>
+          <span className="hidden @md:inline">Назад</span>
         </button>
 
         <input
           type="text"
           value={editorState.projectName}
-          onChange={(e) => updateState((prev) => ({ ...prev, projectName: e.target.value, hasUserEdits: true }))}
-          className="min-w-0 flex-1 rounded-xl bg-[#151D22] border border-[#232F36] px-3 py-1.5 text-xs font-bold text-white outline-none focus:border-[#0BFF11]"
+          onChange={(e) =>
+            updateState((prev) => ({ ...prev, projectName: e.target.value, hasUserEdits: true }))
+          }
+          className="min-w-0 flex-1 min-h-[44px] rounded-xl bg-[#151D22] border border-[#232F36] px-2.5 text-xs font-bold text-white outline-none focus:border-[#0BFF11] truncate"
+          aria-label="Название проекта"
         />
 
         <button
           type="button"
-          onClick={() => {
-            onSaveProject(editorState);
-            onShowToast('Проект сохранён офлайн');
-          }}
-          className="p-2 rounded-xl bg-[#151D22] border border-[#232F36] text-[#0BFF11]"
-          title="Сохранить черновик"
+          onClick={handleExplicitSave}
+          disabled={savingProject}
+          className="min-h-[44px] px-2.5 rounded-xl bg-[#151D22] border border-[#232F36] text-xs font-bold text-[#0BFF11] inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+          title="Сохранить проект"
         >
           <Save className="w-4 h-4" />
+          <span className="hidden @md:inline">Сохранить</span>
         </button>
 
         <button
           type="button"
           onClick={() => handleOpenExport(exportFormat)}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0BFF11] px-3 py-1.5 text-xs font-extrabold text-[#070B0D]"
+          className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-[#0BFF11] px-3 text-xs font-extrabold text-[#070B0D] shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
           <span>Готово</span>
@@ -448,10 +532,10 @@ export function CollageEditor({
         <div
           className="relative rounded-xl border border-[#232F36] shadow-2xl overflow-hidden"
           style={{
-            maxHeight: '52dvh',
+            maxHeight: '50dvh',
             aspectRatio: `${totalRatio}`,
-            width: totalRatio > 1.2 ? 'min(95vw, 720px)' : 'auto',
-            height: totalRatio > 1.2 ? 'auto' : 'min(50dvh, 460px)',
+            width: totalRatio > 1.2 ? 'min(94vw, 720px)' : 'auto',
+            height: totalRatio > 1.2 ? 'auto' : 'min(48dvh, 460px)',
           }}
         >
           <canvas
@@ -466,7 +550,6 @@ export function CollageEditor({
 
       {/* Tool dock */}
       <div className="border-t border-[#232F36] bg-[#0E1417] px-3 pt-2.5 pb-safe space-y-3">
-        {/* Tool selector pills */}
         <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
           <div className="flex gap-1.5">
             {toolTabs.map((t) => (
@@ -480,7 +563,7 @@ export function CollageEditor({
                     isDrawingInversion: t.id === 'INVERSION',
                   }))
                 }
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-xl px-3 text-xs font-bold transition ${
                   editorState.activeToolTab === t.id
                     ? 'bg-[#0BFF11] text-[#070B0D]'
                     : 'bg-[#151D22] border border-[#232F36] text-[#A7B5BC]'
@@ -495,7 +578,7 @@ export function CollageEditor({
           <button
             type="button"
             onClick={() => multiPhotoInputRef.current?.click()}
-            className="shrink-0 rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-xs font-bold text-[#0BFF11]"
+            className="min-h-[40px] shrink-0 rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 text-xs font-bold text-[#0BFF11]"
           >
             Все фото ({tpl.slots.length})
           </button>
@@ -522,10 +605,10 @@ export function CollageEditor({
           accept="image/png"
           onChange={async (e) => {
             const file = e.target.files?.[0];
+            e.target.value = '';
             if (!file) return;
             const url = await fileToDataUrl(file, 2000);
             updateState((prev) => ({ ...prev, customOverlayUrl: url, hasUserEdits: true }));
-            e.target.value = '';
           }}
           className="hidden"
         />
@@ -539,7 +622,7 @@ export function CollageEditor({
                   <button
                     type="button"
                     onClick={() => singlePhotoInputRef.current?.click()}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#151D22] border border-[#232F36] py-2 px-3 text-xs font-bold text-white hover:border-[#01A824]"
+                    className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#151D22] border border-[#232F36] px-3 text-xs font-bold text-white hover:border-[#01A824]"
                   >
                     <ImagePlus className="w-3.5 h-3.5 text-[#0BFF11]" />
                     <span>Заменить фото</span>
@@ -559,7 +642,7 @@ export function CollageEditor({
                         },
                       }))
                     }
-                    className="inline-flex items-center gap-1 rounded-xl bg-[#151D22] border border-[#232F36] py-2 px-3 text-xs font-bold text-white"
+                    className="min-h-[44px] inline-flex items-center gap-1 rounded-xl bg-[#151D22] border border-[#232F36] px-3 text-xs font-bold text-white"
                   >
                     <RotateCw className="w-3.5 h-3.5 text-[#0BFF11]" />
                     <span>90°</span>
@@ -576,7 +659,7 @@ export function CollageEditor({
                               : selectedSlotState.slotId,
                         }))
                       }
-                      className={`inline-flex items-center gap-1 rounded-xl border py-2 px-3 text-xs font-bold ${
+                      className={`min-h-[44px] inline-flex items-center gap-1 rounded-xl border px-3 text-xs font-bold ${
                         editorState.swapSourceSlotId === selectedSlotState.slotId
                           ? 'border-[#FF009D] bg-[#151D22] text-[#FF009D]'
                           : 'border-[#232F36] bg-[#151D22] text-white'
@@ -585,7 +668,7 @@ export function CollageEditor({
                       <ArrowLeftRight className="w-3.5 h-3.5" />
                       <span>
                         {editorState.swapSourceSlotId === selectedSlotState.slotId
-                          ? 'Выберите 2-й кадр'
+                          ? 'Выбери 2-й кадр'
                           : 'Поменять'}
                       </span>
                     </button>
@@ -593,7 +676,7 @@ export function CollageEditor({
                 </div>
 
                 <div className="flex items-center gap-3">
-                  <span className="text-[11px] font-bold text-[#A7B5BC] w-12">Зум</span>
+                  <span className="text-xs font-bold text-[#A7B5BC] w-12">Зум</span>
                   <input
                     type="range"
                     min={1}
@@ -613,12 +696,12 @@ export function CollageEditor({
                     }}
                     className="flex-1 accent-[#0BFF11]"
                   />
-                  <span className="text-[11px] font-mono text-white w-10 text-right">
+                  <span className="text-xs font-mono text-white w-10 text-right tabular-nums">
                     {selectedSlotState.scale.toFixed(1)}×
                   </span>
                 </div>
 
-                {!isLiteMode && (
+                {effectiveProTools && (
                   <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
                     {TONE_PRESETS.map((p) => (
                       <button
@@ -640,7 +723,7 @@ export function CollageEditor({
                             },
                           }))
                         }
-                        className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-bold border ${
+                        className={`min-h-[36px] shrink-0 rounded-lg px-2.5 text-xs font-bold border ${
                           selectedSlotState.tonePreset === p.id
                             ? 'border-[#0BFF11] bg-[#151D22] text-[#0BFF11]'
                             : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
@@ -653,7 +736,9 @@ export function CollageEditor({
                 )}
               </>
             ) : (
-              <p className="text-xs text-[#A7B5BC]">Нажмите на любой кадр на холсте, чтобы загрузить или подвинуть фото.</p>
+              <p className="text-xs text-[#A7B5BC]">
+                Нажми на любой кадр на холсте, чтобы загрузить или подвинуть фото.
+              </p>
             )}
           </div>
         )}
@@ -665,7 +750,7 @@ export function CollageEditor({
               <button
                 type="button"
                 onClick={addNewText}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0BFF11] px-3 py-1.5 text-xs font-extrabold text-[#070B0D]"
+                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-[#0BFF11] px-3 text-xs font-extrabold text-[#070B0D]"
               >
                 <Type className="w-3.5 h-3.5" />
                 <span>Добавить надпись</span>
@@ -681,7 +766,7 @@ export function CollageEditor({
                       hasUserEdits: true,
                     }))
                   }
-                  className="inline-flex items-center gap-1 rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-xs font-bold text-[#FF009D]"
+                  className="min-h-[44px] inline-flex items-center gap-1 rounded-xl border border-[#232F36] bg-[#151D22] px-3 text-xs font-bold text-[#FF009D]"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Удалить</span>
@@ -703,7 +788,7 @@ export function CollageEditor({
                       ),
                     }))
                   }
-                  className="w-full rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-sm text-white outline-none focus:border-[#0BFF11]"
+                  className="w-full min-h-[44px] rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-sm text-white outline-none focus:border-[#0BFF11]"
                 />
                 <div className="flex gap-2 items-center">
                   <select
@@ -717,7 +802,7 @@ export function CollageEditor({
                         ),
                       }))
                     }
-                    className="flex-1 rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-xs text-white"
+                    className="flex-1 min-h-[40px] rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 text-xs text-white"
                   >
                     {TEXT_FONTS.map((f) => (
                       <option key={f.id} value={f.id}>
@@ -736,7 +821,7 @@ export function CollageEditor({
                         ),
                       }))
                     }
-                    className="flex-1 rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-xs text-white"
+                    className="flex-1 min-h-[40px] rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 text-xs text-white"
                   >
                     {TEXT_BACKDROPS.map((b) => (
                       <option key={b.id} value={b.id}>
@@ -746,7 +831,7 @@ export function CollageEditor({
                   </select>
                 </div>
                 <div className="flex items-center gap-3">
-                  <span className="text-[11px] font-bold text-[#A7B5BC]">Размер</span>
+                  <span className="text-xs font-bold text-[#A7B5BC]">Размер</span>
                   <input
                     type="range"
                     min={12}
@@ -764,7 +849,7 @@ export function CollageEditor({
                     }}
                     className="flex-1 accent-[#0BFF11]"
                   />
-                  <div className="flex gap-1">
+                  <div className="flex gap-1.5">
                     {['#FFFFFF', '#070B0D', '#0BFF11', '#FF009D'].map((hex) => (
                       <button
                         key={hex}
@@ -778,7 +863,7 @@ export function CollageEditor({
                             ),
                           }))
                         }
-                        className={`w-6 h-6 rounded-full border ${
+                        className={`w-7 h-7 rounded-full border ${
                           selectedText.colorHex === hex ? 'border-[#0BFF11] scale-110' : 'border-[#232F36]'
                         }`}
                         style={{ backgroundColor: hex }}
@@ -788,13 +873,15 @@ export function CollageEditor({
                 </div>
               </div>
             ) : (
-              <p className="text-xs text-[#A7B5BC]">Нажмите на надпись на холсте или добавьте новую.</p>
+              <p className="text-xs text-[#A7B5BC]">
+                Нажми на надпись на холсте или добавь новую.
+              </p>
             )}
           </div>
         )}
 
-        {/* INVERSION BRUSH TAB (PRO MODE) */}
-        {editorState.activeToolTab === 'INVERSION' && !isLiteMode && (
+        {/* INVERSION BRUSH TAB */}
+        {editorState.activeToolTab === 'INVERSION' && effectiveProTools && (
           <div className="space-y-2.5 pb-2">
             <div className="flex items-center justify-between gap-2">
               <div className="flex gap-1.5">
@@ -813,7 +900,7 @@ export function CollageEditor({
                         isDrawingInversion: true,
                       }))
                     }
-                    className={`rounded-lg px-2.5 py-1.5 text-xs font-bold border ${
+                    className={`min-h-[40px] rounded-lg px-2.5 text-xs font-bold border ${
                       editorState.inversionToolType === tool.id
                         ? 'border-[#0BFF11] bg-[#151D22] text-[#0BFF11]'
                         : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
@@ -832,7 +919,7 @@ export function CollageEditor({
                       inversionStrokes: prev.inversionStrokes.slice(0, -1),
                     }))
                   }
-                  className="p-1.5 rounded-lg border border-[#232F36] bg-[#151D22] text-white"
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[#232F36] bg-[#151D22] text-white"
                   title="Отменить штрих"
                 >
                   <Undo2 className="w-4 h-4" />
@@ -840,40 +927,42 @@ export function CollageEditor({
                 <button
                   type="button"
                   onClick={() => updateState((prev) => ({ ...prev, inversionStrokes: [] }))}
-                  className="p-1.5 rounded-lg border border-[#232F36] bg-[#151D22] text-[#FF009D]"
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[#232F36] bg-[#151D22] text-[#FF009D]"
                   title="Очистить инверсию"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
               </div>
             </div>
-            <p className="text-[11px] text-[#A7B5BC]">
-              Рисуйте прямо по холсту — режим наложения «Разница» создаст фирменную инверсию цвета.
+            <p className="text-xs text-[#A7B5BC]">
+              Рисуй прямо по холсту — режим «Разница» инвертирует цвет.
             </p>
           </div>
         )}
 
         {/* LAYOUT TAB */}
         {editorState.activeToolTab === 'LAYOUT' && (
-          <div className="space-y-2.5 pb-2">
+          <div className="space-y-3 pb-2">
             <div className="flex flex-wrap gap-2">
               {tpl.slideCount > 1 && (
                 <button
                   type="button"
                   onClick={() => updateState((prev) => ({ ...prev, showGuides: !prev.showGuides }))}
-                  className={`rounded-xl border px-3 py-1.5 text-xs font-bold ${
+                  className={`min-h-[40px] rounded-xl border px-3 text-xs font-bold ${
                     editorState.showGuides
                       ? 'border-[#0BFF11] bg-[#151D22] text-[#0BFF11]'
                       : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
                   }`}
                 >
-                  Линии реза слайдов
+                  Линии реза
                 </button>
               )}
               <button
                 type="button"
-                onClick={() => updateState((prev) => ({ ...prev, showSafeZones: !prev.showSafeZones }))}
-                className={`rounded-xl border px-3 py-1.5 text-xs font-bold ${
+                onClick={() =>
+                  updateState((prev) => ({ ...prev, showSafeZones: !prev.showSafeZones }))
+                }
+                className={`min-h-[40px] rounded-xl border px-3 text-xs font-bold ${
                   editorState.showSafeZones
                     ? 'border-[#FF009D] bg-[#151D22] text-[#FF009D]'
                     : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
@@ -881,49 +970,157 @@ export function CollageEditor({
               >
                 Безопасная зона
               </button>
-              {!isLiteMode && (
+              {availableTemplates.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowTplPicker(true)}
+                  className="min-h-[40px] rounded-xl border border-[#232F36] bg-[#151D22] px-3 text-xs font-bold text-white hover:border-[#01A824]"
+                >
+                  Сменить рамку
+                </button>
+              )}
+              {effectiveProTools && (
                 <button
                   type="button"
                   onClick={() => customOverlayInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-1.5 text-xs font-bold text-white"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-[#232F36] bg-[#151D22] px-3 text-xs font-bold text-white"
                 >
                   <Palette className="w-3.5 h-3.5 text-[#0BFF11]" />
                   <span>Наложить PNG</span>
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-bold text-[#A7B5BC]">Фон:</span>
-              {[PALETTE.deepCarbon, PALETTE.pureWhite, PALETTE.emeraldShadow, PALETTE.neonPink].map((hex) => (
+
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-[#A7B5BC]">Фон:</span>
+                {[
+                  PALETTE.deepCarbon,
+                  PALETTE.pureWhite,
+                  PALETTE.emeraldShadow,
+                  PALETTE.neonPink,
+                ].map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() =>
+                      updateState((prev) => ({
+                        ...prev,
+                        customBackgroundHex: hex,
+                        hasUserEdits: true,
+                      }))
+                    }
+                    className={`w-7 h-7 rounded-lg border ${
+                      (editorState.customBackgroundHex || tpl.backgroundColorHex) === hex
+                        ? 'border-[#0BFF11] scale-105'
+                        : 'border-[#232F36]'
+                    }`}
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </div>
+
+              {onToggleAllTools && (
                 <button
-                  key={hex}
                   type="button"
-                  onClick={() =>
-                    updateState((prev) => ({ ...prev, customBackgroundHex: hex, hasUserEdits: true }))
-                  }
-                  className={`w-7 h-7 rounded-lg border ${
-                    (editorState.customBackgroundHex || tpl.backgroundColorHex) === hex
-                      ? 'border-[#0BFF11] scale-105'
-                      : 'border-[#232F36]'
-                  }`}
-                  style={{ backgroundColor: hex }}
-                />
-              ))}
+                  onClick={() => onToggleAllTools(!alwaysShowAllTools)}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-[#232F36] bg-[#151D22] px-3 text-xs font-bold text-[#A7B5BC] hover:text-white"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#0BFF11]" />
+                  <span>
+                    {effectiveProTools
+                      ? 'Все инструменты вкл.'
+                      : 'Всегда показывать все инструменты'}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         )}
       </div>
 
+      {/* Template Switch Picker Modal */}
+      {showTplPicker && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end @md:items-center justify-center p-0 @md:p-4">
+          <div className="w-full max-w-md max-h-[85dvh] overflow-y-auto rounded-t-3xl @md:rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-white">Сменить рамку</h3>
+              <button
+                type="button"
+                onClick={() => setShowTplPicker(false)}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg bg-[#151D22] text-[#A7B5BC]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {availableTemplates.map((cand) => (
+                <button
+                  key={cand.id}
+                  type="button"
+                  onClick={() => {
+                    const incompatible =
+                      cand.slots.length !== tpl.slots.length || cand.mode !== tpl.mode;
+                    if (editorState.hasUserEdits && incompatible) {
+                      setPendingSwitchTpl(cand);
+                    } else {
+                      applyTemplateSwitch(cand);
+                    }
+                  }}
+                  className="rounded-xl border border-[#232F36] bg-[#151D22] p-3 text-left space-y-1 hover:border-[#0BFF11]"
+                >
+                  <p className="text-xs font-extrabold text-white truncate">{cand.name}</p>
+                  <p className="text-[11px] text-[#A7B5BC] tabular-nums">
+                    {cand.slots.length} фото
+                    {cand.slideCount > 1 ? ` · ${cand.slideCount} сл.` : ''}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Incompatible Template Switch Warning */}
+      {pendingSwitchTpl && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-[#FF009D] bg-[#0E1417] p-5 space-y-4">
+            <h3 className="text-sm font-extrabold text-white">Сменить рамку?</h3>
+            <p className="text-xs text-[#A7B5BC] leading-relaxed">
+              В рамке «{pendingSwitchTpl.name}» другое число окон ({pendingSwitchTpl.slots.length}{' '}
+              вместо {tpl.slots.length}). Положение и кроп кадров будут сброшены, но сами фото
+              перенесутся по порядку.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingSwitchTpl(null)}
+                className="flex-1 min-h-[44px] rounded-xl border border-[#232F36] bg-[#151D22] text-xs font-bold text-white"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={() => applyTemplateSwitch(pendingSwitchTpl)}
+                className="flex-1 min-h-[44px] rounded-xl bg-[#0BFF11] text-xs font-extrabold text-[#070B0D]"
+              >
+                Переключить
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Export Modal */}
       {showExportModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end @md:items-center justify-center p-0 @md:p-4">
+          <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl @md:rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-extrabold text-white">Экспорт макета</h3>
               <button
                 type="button"
                 onClick={() => setShowExportModal(false)}
-                className="p-1.5 rounded-lg bg-[#151D22] text-[#A7B5BC]"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg bg-[#151D22] text-[#A7B5BC]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -941,7 +1138,7 @@ export function CollageEditor({
                     setExportFormat(fmt.id);
                     handleOpenExport(fmt.id);
                   }}
-                  className={`rounded-xl py-2 text-xs font-bold border ${
+                  className={`min-h-[44px] rounded-xl text-xs font-bold border ${
                     exportFormat === fmt.id
                       ? 'border-[#0BFF11] bg-[#151D22] text-[#0BFF11]'
                       : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
@@ -953,8 +1150,8 @@ export function CollageEditor({
             </div>
 
             {exportBusy ? (
-              <div className="py-12 text-center text-xs text-[#A7B5BC]">
-                Рендерим {tpl.slideCount > 1 ? `${tpl.slideCount} слайдов` : 'финальное фото'} в высоком разрешении...
+              <div className="py-10 text-center text-xs text-[#A7B5BC]">
+                Готовим {tpl.slideCount > 1 ? `${tpl.slideCount} слайдов` : 'финальное фото'}...
               </div>
             ) : (
               <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
@@ -963,11 +1160,15 @@ export function CollageEditor({
                     key={s.fileName}
                     className="shrink-0 w-32 rounded-xl border border-[#232F36] bg-[#070B0D] p-1.5 space-y-1.5"
                   >
-                    <img src={s.dataUrl} alt={`Слайд ${idx + 1}`} className="w-full h-36 object-contain rounded-lg" />
+                    <img
+                      src={s.dataUrl}
+                      alt={`Слайд ${idx + 1}`}
+                      className="w-full h-36 object-contain rounded-lg"
+                    />
                     <button
                       type="button"
                       onClick={() => handleDownloadSlide(s)}
-                      className="w-full rounded-lg bg-[#151D22] py-1 text-[11px] font-bold text-white"
+                      className="w-full min-h-[36px] rounded-lg bg-[#151D22] text-xs font-bold text-white"
                     >
                       Скачать #{idx + 1}
                     </button>
@@ -978,7 +1179,7 @@ export function CollageEditor({
 
             <div>
               <label className="block text-xs font-bold text-[#A7B5BC] mb-1">
-                Подпись к публикации
+                Подпись к посту
               </label>
               <textarea
                 rows={3}
@@ -986,23 +1187,34 @@ export function CollageEditor({
                 onChange={(e) =>
                   updateState((prev) => ({ ...prev, postCaptionText: e.target.value }))
                 }
-                placeholder="Вставьте готовый текст из ИИ или напишите черновик..."
+                placeholder="Вставь готовый текст из Помощника или напиши черновик..."
                 className="w-full rounded-xl border border-[#232F36] bg-[#151D22] p-3 text-xs text-white outline-none focus:border-[#0BFF11]"
               />
             </div>
 
             <div className="space-y-2">
-              <button
-                type="button"
-                disabled={exportBusy || !exportSlides.length}
-                onClick={handleNativeShare}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0BFF11] py-3 text-sm font-extrabold text-[#070B0D] disabled:opacity-50"
-              >
-                <Share2 className="w-4 h-4" />
-                <span>Сохранить / Поделиться ({exportSlides.length} шт.)</span>
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={exportBusy || !exportSlides.length}
+                  onClick={handleSaveAllToPhone}
+                  className="min-h-[48px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0BFF11] px-3 text-xs font-extrabold text-[#070B0D] disabled:opacity-50"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Сохранить в телефон</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportBusy || !exportSlides.length}
+                  onClick={handleNativeShare}
+                  className="min-h-[48px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#01A824] bg-[#151D22] px-3 text-xs font-bold text-[#0BFF11] disabled:opacity-50"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>Поделиться</span>
+                </button>
+              </div>
 
-              <div className="grid gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   disabled={!exportSlides[0]}
@@ -1014,13 +1226,28 @@ export function CollageEditor({
                       `Напиши пост по этому фото для макета «${editorState.projectName}».`
                     );
                   }}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#232F36] bg-[#151D22] py-2.5 px-3 text-xs font-bold text-[#0BFF11] hover:border-[#01A824] disabled:opacity-50"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#232F36] bg-[#151D22] px-3 text-xs font-bold text-[#0BFF11] hover:border-[#01A824] disabled:opacity-50"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>Текст в ИИ по фото</span>
+                  <span>Текст в ИИ</span>
                 </button>
 
+
               </div>
+
+              {editorState.linkedTaskId && onReturnToTask && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportModal(false);
+                    onReturnToTask(editorState.linkedTaskId!);
+                  }}
+                  className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#0BFF11] bg-[#151D22] text-sm font-extrabold text-[#0BFF11]"
+                >
+                  <CheckSquare className="w-4 h-4" />
+                  <span>Вернуться к задаче и сдать работу</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

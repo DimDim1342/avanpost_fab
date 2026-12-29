@@ -1,27 +1,53 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Bell, BookOpen, CheckSquare, Layers, ShieldAlert, Sparkles } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, BookOpen, CheckSquare, Home, Layers, Plus, ShieldAlert } from 'lucide-react';
+const AiChatScreen = React.lazy(() => import('./components/AiChatScreen').then(module => ({ default: module.AiChatScreen })));
 import { AuthGateScreen } from './components/AuthGateScreen';
-import { AiChatScreen } from './components/AiChatScreen';
-import { CollageEditor } from './components/CollageEditor';
-import { MaterialsScreen } from './components/MaterialsScreen';
+const CollageEditor = React.lazy(() => import('./components/CollageEditor').then(module => ({ default: module.CollageEditor })));
+const CollageWizardModal = React.lazy(() => import('./components/CollageWizardModal').then(module => ({ default: module.CollageWizardModal })));
+const CreateHubScreen = React.lazy(() => import('./components/CreateHubScreen').then(module => ({ default: module.CreateHubScreen })));
+import { GuideEngine } from './components/GuideEngine';
+import { HomeScreen } from './components/HomeScreen';
+const MaterialsScreen = React.lazy(() => import('./components/MaterialsScreen').then(module => ({ default: module.MaterialsScreen })));
 import { AccessAndBridgeModal, NotificationsModal, ProfileModal } from './components/Modals';
 import { DecodedQrPayload, QrCodeDisplayModal } from './components/QrModal';
-import { TasksHubScreen } from './components/TasksHubScreen';
-import { TemplatesScreen } from './components/TemplatesScreen';
+const StoryGuideModal = React.lazy(() => import('./components/StoryGuideModal').then(module => ({ default: module.StoryGuideModal })));
+const TasksHubScreen = React.lazy(() => import('./components/TasksHubScreen').then(module => ({ default: module.TasksHubScreen })));
+const VideoGuideModal = React.lazy(() => import('./components/VideoGuideModal').then(module => ({ default: module.VideoGuideModal })));
 import {
   BUILTIN_TEMPLATES,
   DEFAULT_GUIDES,
   DEFAULT_SONGS,
   DEFAULT_TRAINING_CONTEXT,
+
 } from './data/avanpostData';
-import { OfflineBanner, useOnlineStatus } from './hooks/usePWA';
+import { DEFAULT_VIDEO_GUIDES } from './data/videoGuideData';
+import {
+  DAILY_TIPS,
+  LESSONS_CATALOG,
+  LessonCatalogItem,
+  WHATS_NEW_RELEASES,
+} from './data/lessonsData';
+import {
+  OfflineBanner,
+  UpdateReadyBanner,
+  VkBrowserBanner,
+  dispatchPushTaskEvent,
+  getPushClientState,
+  subscribeDeviceToPush,
+  setPushSession,
+  syncTrackedTasksForPush,
+  useOnlineStatus,
+  useSWUpdate,
+} from './hooks/usePWA';
+import { useViewportMode } from './hooks/useViewportMode';
 import { createInitialEditorState } from './lib/canvasEditor';
 import {
   buildSystemAndDeadlineAlerts,
   fetchAllCloudData,
-  generateUpcomingCalendarTasks,
-  postGasAction,
   ROSTER_URL,
+  generateUpcomingCalendarTasks,
+
+  postGasAction,
   pushUserPresence,
 } from './lib/cloudSync';
 import {
@@ -35,22 +61,28 @@ import {
   listSyncQueue,
   lsGet,
   lsSet,
+  migrateLegacyUserDataOnce,
   persistProfile,
   removeSyncItem,
   saveProject,
+  scopedKey,
 } from './lib/storage';
 import {
   AiChatMessage,
   AppSettings,
   BottomTabId,
   CollageTemplate,
+  CreateSubViewId,
   EditorState,
   IdeaItem,
+  LegacyTabId,
+  LessonProgressRecord,
   MaterialsSubTabId,
   PersonalNote,
   PressGuide,
   RosterMember,
   SavedProject,
+  SessionStatus,
   SquadAnnouncement,
   SquadCalendarEvent,
   SquadPoll,
@@ -58,72 +90,129 @@ import {
   SquadTask,
   SyncQueueItem,
   TasksSubTabId,
-  TemplateFilterId,
+  TipAndWhatsNewState,
   UserProfile,
+  VideoGuideItem,
 } from './types';
 
 const DEFAULT_SETTINGS: AppSettings = {
   isLiteMode: false,
+  alwaysShowAllTools: false,
+  tipsEnabled: true,
   defaultExportFormat: 'JPEG_PHOTO',
   aiProvider: 'auto',
   geminiModel: 'gemini-4-hydrogen',
   topicGuardEnabled: true,
   customTrainingContext: DEFAULT_TRAINING_CONTEXT,
   notificationsEnabled: true,
-  appBuildCode: 100,
-  appVersionName: '2.0',
+  pushCategories: {
+    assigned: true,
+    deadlineChanged: true,
+    due24h: true,
+    due2h: false,
+    reviewUpdates: true,
+    freeTasks: false,
+    officialTemplates: false,
+  },
+  pushPromptDismissedCount: 0,
+  pushPromptSnoozeUntilMs: 0,
+  appBuildCode: 105,
+  appVersionName: '3.0',
 };
 
+function normalizeInitialTab(raw: unknown): { tab: BottomTabId; createSub: CreateSubViewId } {
+  const s = String(raw || '').toUpperCase() as LegacyTabId;
+  if (s === 'TEMPLATES') return { tab: 'CREATE', createSub: 'TEMPLATES' };
+  if (s === 'AI') return { tab: 'CREATE', createSub: 'AI' };
+  if (s === 'CREATE' || s === 'TASKS' || s === 'MATERIALS' || s === 'HOME') {
+    return { tab: s, createSub: 'HUB' };
+  }
+  return { tab: 'HOME', createSub: 'HUB' };
+}
+
+function getTodayDateKey(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export function App() {
+  const appContainerRef = useRef<HTMLDivElement | null>(null);
+  const viewport = useViewportMode(appContainerRef);
+
   const isOnline = useOnlineStatus();
+
+  const [sessionStatus, setSessionStatus] = useState<SessionStatus>('LOADING');
   const [bootstrapped, setBootstrapped] = useState(false);
   const [profile, setProfile] = useState<UserProfile>(createDefaultProfile);
 
-  // Persistent navigation & UI states
-  const [activeTab, setActiveTab] = useState<BottomTabId>(() => lsGet('ui_tab', 'TEMPLATES'));
+  // Navigation states (Stage 03)
+  const initialNav = useMemo(() => normalizeInitialTab(lsGet('ui_tab', 'HOME')), []);
+  const [activeTab, setActiveTab] = useState<BottomTabId>(initialNav.tab);
+  const [createSubView, setCreateSubView] = useState<CreateSubViewId>(() =>
+    initialNav.createSub !== 'HUB' ? initialNav.createSub : lsGet<CreateSubViewId>('ui_create_sub', 'HUB')
+  );
   const [tasksSubTab, setTasksSubTab] = useState<TasksSubTabId>(() => lsGet('ui_tasks_sub', 'FEED'));
   const [materialsSubTab, setMaterialsSubTab] = useState<MaterialsSubTabId>(() =>
     lsGet('ui_mat_sub', 'GUIDES')
   );
-  const [templateFilter, setTemplateFilter] = useState<TemplateFilterId>(() =>
-    lsGet('ui_tpl_filter', 'ALL')
-  );
   const [settings, setSettings] = useState<AppSettings>(() => ({
     ...DEFAULT_SETTINGS,
     ...lsGet<Partial<AppSettings>>('app_settings', {}),
+    pushCategories: {
+      ...DEFAULT_SETTINGS.pushCategories,
+      ...(lsGet<Partial<AppSettings>>('app_settings', {}).pushCategories || {}),
+    },
   }));
 
   // Data collections
   const [customTemplates, setCustomTemplates] = useState<CollageTemplate[]>([]);
-  const [officialTemplates, setOfficialTemplates] = useState<CollageTemplate[]>([]);
-  const [missingTemplateIds, setMissingTemplateIds] = useState<string[]>([]);
-  const [publishingId, setPublishingId] = useState<string | null>(null);
+  const [cloudOfficialTemplates, setCloudOfficialTemplates] = useState<CollageTemplate[]>([]);
   const [savedProjects, setSavedProjects] = useState<SavedProject[]>([]);
   const [tasks, setTasks] = useState<SquadTask[]>([]);
   const [roster, setRoster] = useState<RosterMember[]>([]);
   const [songs, setSongs] = useState<SquadSong[]>(DEFAULT_SONGS);
   const [guides, setGuides] = useState<PressGuide[]>(DEFAULT_GUIDES);
+  const [videoGuides, setVideoGuides] = useState<VideoGuideItem[]>(DEFAULT_VIDEO_GUIDES);
   const [ideas, setIdeas] = useState<IdeaItem[]>([]);
   const [polls, setPolls] = useState<SquadPoll[]>([]);
   const [notes, setNotes] = useState<PersonalNote[]>([]);
   const [customDates, setCustomDates] = useState<SquadCalendarEvent[]>([]);
   const [announcements, setAnnouncements] = useState<SquadAnnouncement[]>([]);
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
-  const [queuedItems, setSyncQueue] = useState<SyncQueueItem[]>([]);
-  const syncQueue = useMemo(() => queuedItems.filter(item =>
-    item.ownerId === profile.profileId && item.kind !== 'users_replace'
-  ), [queuedItems, profile.profileId]);
+  const [syncQueue, setSyncQueue] = useState<SyncQueueItem[]>([]);
+  const [missingTemplateIds, setMissingTemplateIds] = useState<string[]>([]);
+  const [publishingId, setPublishingId] = useState<string | null>(null);
 
-  // Active editor / cross-tab linking
+  // Guides, tips, and onboarding state (Stages 16-18)
+  const [lessonProgress, setLessonProgress] = useState<Record<string, LessonProgressRecord>>({});
+  const [tipState, setTipState] = useState<TipAndWhatsNewState>({ seenWhatsNewVersions: {} });
+  const [activeStoryLesson, setActiveStoryLesson] = useState<LessonCatalogItem | null>(null);
+  const [activeTourLesson, setActiveTourLesson] = useState<LessonCatalogItem | null>(null);
+  const [activeVideoModal, setActiveVideoModal] = useState<{
+    guide: VideoGuideItem;
+    initialSec?: number;
+  } | null>(null);
+
+  // Active editor / wizard / deep link state
   const [editorState, setEditorState] = useState<EditorState | null>(null);
+  const [wizardRequest, setWizardRequest] = useState<{
+    mode: 'POST_COLLAGE' | 'VK_CAROUSEL';
+    template?: CollageTemplate | null;
+  } | null>(null);
   const [linkedTask, setLinkedTask] = useState<SquadTask | null>(null);
   const [pendingAiImage, setPendingAiImage] = useState<string | null>(null);
+  const [focusedTaskId, setFocusedTaskId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('taskId');
+  });
+  const [showSoftPushPrompt, setShowSoftPushPrompt] = useState(false);
 
   // Modals & UI feedback
   const [syncingCloud, setSyncingCloud] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showNotifModal, setShowNotifModal] = useState(false);
   const [showAccessModal, setShowAccessModal] = useState(false);
+
   const [qrDisplayPayload, setQrDisplayPayload] = useState<{
     title: string;
     subtitle: string;
@@ -142,87 +231,170 @@ export function App() {
   }, [toastMsg]);
 
   // Persist navigation & settings
-  useEffect(() => lsSet('ui_tab', activeTab), [activeTab]);
-  useEffect(() => lsSet('ui_tasks_sub', tasksSubTab), [tasksSubTab]);
-  useEffect(() => lsSet('ui_mat_sub', materialsSubTab), [materialsSubTab]);
-  useEffect(() => lsSet('ui_tpl_filter', templateFilter), [templateFilter]);
-  useEffect(() => lsSet('app_settings', settings), [settings]);
-
-  // Persist active editor draft across reloads / rotation
   useEffect(() => {
-    if (!bootstrapped) return;
-    const t = setTimeout(() => {
-      kvSet('active_editor_draft', editorState);
-    }, 350);
-    return () => clearTimeout(t);
-  }, [bootstrapped, editorState]);
+    lsSet('ui_tab', activeTab);
+  }, [activeTab]);
+  useEffect(() => {
+    lsSet('ui_create_sub', createSubView);
+  }, [createSubView]);
+  useEffect(() => {
+    lsSet('ui_tasks_sub', tasksSubTab);
+  }, [tasksSubTab]);
+  useEffect(() => {
+    lsSet('ui_mat_sub', materialsSubTab);
+  }, [materialsSubTab]);
+  useEffect(() => {
+    lsSet('app_settings', settings);
+  }, [settings]);
 
-  // Bootstrap local IndexedDB & Android bridge
+  // Load profile-scoped user data whenever profileId changes while unlocked
+  const loadScopedUserState = useCallback(async (pid: string) => {
+    const [projs, queue, draft, chat, userNotes, lessons, tips] = await Promise.all([
+      listProjects(pid),
+      listSyncQueue(pid),
+      kvGet<EditorState | null>(scopedKey(pid, 'active_editor_draft'), null),
+      kvGet<AiChatMessage[]>(scopedKey(pid, 'ai_messages'), []),
+      kvGet<PersonalNote[]>(scopedKey(pid, 'personal_notes'), []),
+      kvGet<Record<string, LessonProgressRecord>>(scopedKey(pid, 'lesson_progress'), {}),
+      kvGet<TipAndWhatsNewState>(scopedKey(pid, 'tips_whats_new'), { seenWhatsNewVersions: {} }),
+    ]);
+    setSavedProjects(projs);
+    setSyncQueue(queue.filter(item => item.kind !== 'users_replace'));
+    setEditorState(draft);
+    setAiMessages(chat);
+    setNotes(userNotes);
+    setLessonProgress(lessons);
+    setTipState(tips);
+  }, []);
+
+  // Persist active editor draft (debounced + immediate flush on pagehide/visibilitychange/SW update)
+  const flushActiveDraftNow = useCallback(async () => {
+    if (!profile.unlocked || !profile.profileId) return;
+    await kvSet(scopedKey(profile.profileId, 'active_editor_draft'), editorState);
+  }, [editorState, profile.profileId, profile.unlocked]);
+
+  useEffect(() => {
+    if (!bootstrapped || !profile.unlocked || !profile.profileId) return;
+    const t = setTimeout(() => {
+      kvSet(scopedKey(profile.profileId, 'active_editor_draft'), editorState);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [bootstrapped, editorState, profile.profileId, profile.unlocked]);
+
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') {
+        flushActiveDraftNow();
+      }
+    };
+    const onPageHide = () => {
+      flushActiveDraftNow();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [flushActiveDraftNow]);
+
+  const { updateReady, applyUpdate, dismissUpdate } = useSWUpdate(flushActiveDraftNow);
+
+  // Listen to Service Worker push notification clicks (?taskId= / AVANPOST_OPEN_TASK)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'AVANPOST_OPEN_TASK' && event.data?.taskId) {
+        setFocusedTaskId(String(event.data.taskId));
+        setActiveTab('TASKS');
+        setTasksSubTab('FEED');
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+  }, []);
+
+  // Once unlocked with ?taskId= in URL, route straight to task detail
+  useEffect(() => {
+    if (bootstrapped && profile.unlocked && focusedTaskId) {
+      setActiveTab('TASKS');
+      setTasksSubTab('FEED');
+    }
+  }, [bootstrapped, profile.unlocked, focusedTaskId]);
+
+  useEffect(() => {
+    setPushSession(profile.profileId, profile.unlocked ? profile.session : undefined);
+  }, [profile.profileId, profile.session, profile.unlocked]);
+
+  // Initial bootstrap
   useEffect(() => {
     let active = true;
     (async () => {
-      const [
-        boot,
-        storedTpls,
-        storedOfficial,
-        storedProjs,
-        storedTasks,
-        storedRoster,
-        storedSongs,
-        storedGuides,
-        storedIdeas,
-        storedPolls,
-        storedNotes,
-        storedDates,
-        storedAlerts,
-        storedChat,
-        storedQueue,
-        storedEditorDraft,
-      ] = await Promise.all([
-        bootstrapProfile(),
-        kvGet<CollageTemplate[]>('custom_templates', []),
-        kvGet<CollageTemplate[]>('official_templates', []),
-        listProjects(),
-        kvGet<SquadTask[]>('squad_tasks', []),
-        kvGet<RosterMember[]>('squad_roster', []),
-        kvGet<SquadSong[]>('squad_songs', DEFAULT_SONGS),
-        kvGet<PressGuide[]>('squad_guides', DEFAULT_GUIDES),
-        kvGet<IdeaItem[]>('squad_ideas', []),
-        kvGet<SquadPoll[]>('squad_polls', []),
-        kvGet<PersonalNote[]>('personal_notes', []),
-        kvGet<SquadCalendarEvent[]>('custom_dates', []),
-        kvGet<SquadAnnouncement[]>('announcements', []),
-        kvGet<AiChatMessage[]>('ai_messages', []),
-        listSyncQueue(),
-        kvGet<EditorState | null>('active_editor_draft', null),
-      ]);
-
-      if (!active) return;
-
-      const previousOwner = boot.profile.unlocked ? boot.profile.profileId : undefined;
+      const boot = await bootstrapProfile();
       boot.profile.gasUrl = ROSTER_URL;
       if (!boot.profile.session && boot.profile.unlocked) {
         const previousId = boot.profile.profileId;
         boot.profile = { ...createDefaultProfile(), nickname: previousId, gasUrl: ROSTER_URL };
       }
+      await migrateLegacyUserDataOnce(
+        boot.profile,
+        Boolean(boot.hadExistingWebProfile && boot.profile.unlocked)
+      );
+
+      const [
+        storedTpls,
+        storedOfficialCloudTpls,
+        storedTasks,
+        storedRoster,
+        storedSongs,
+        storedGuides,
+        storedVideoGuides,
+        storedIdeas,
+        storedPolls,
+        storedDates,
+        storedAlerts,
+      ] = await Promise.all([
+        kvGet<CollageTemplate[]>('custom_templates', []),
+        kvGet<CollageTemplate[]>('official_templates', []),
+        kvGet<SquadTask[]>('squad_tasks', []),
+        kvGet<RosterMember[]>('squad_roster', []),
+        kvGet<SquadSong[]>('squad_songs', DEFAULT_SONGS),
+        kvGet<PressGuide[]>('squad_guides', DEFAULT_GUIDES),
+        kvGet<VideoGuideItem[]>('video_guides', DEFAULT_VIDEO_GUIDES),
+        kvGet<IdeaItem[]>('squad_ideas', []),
+        kvGet<SquadPoll[]>('squad_polls', []),
+        kvGet<SquadCalendarEvent[]>('custom_dates', []),
+        kvGet<SquadAnnouncement[]>('announcements', []),
+      ]);
+
+      if (!active) return;
+
+
       setProfile(boot.profile);
+
+      setSessionStatus(
+        boot.profile.unlocked
+          ? navigator.onLine
+            ? 'AUTHENTICATED'
+            : 'OFFLINE_ALLOWED'
+          : 'SIGNED_OUT'
+      );
+
       setCustomTemplates(storedTpls);
-      setOfficialTemplates(storedOfficial);
-      setSavedProjects(storedProjs);
-      if (storedEditorDraft) setEditorState(storedEditorDraft);
+      const safeOfficialTpls = Array.isArray(storedOfficialCloudTpls) ? storedOfficialCloudTpls : [];
+      setCloudOfficialTemplates(safeOfficialTpls);
       setSongs(storedSongs.length ? storedSongs : DEFAULT_SONGS);
       setGuides(storedGuides.length ? storedGuides : DEFAULT_GUIDES);
+      const safeVideoGuides =
+        Array.isArray(storedVideoGuides) && storedVideoGuides.length > 0
+          ? storedVideoGuides
+          : DEFAULT_VIDEO_GUIDES;
+      setVideoGuides(safeVideoGuides);
       setIdeas(storedIdeas);
       setPolls(storedPolls);
-      setNotes(storedNotes);
       setCustomDates(storedDates);
-      setAiMessages(storedChat);
-      setSyncQueue(storedQueue.map(item => ({
-        ...item, ownerId: item.ownerId || previousOwner,
-      })));
       setRoster(storedRoster);
 
-      // Generate upcoming 7-day calendar tasks locally too
       const autoCal = generateUpcomingCalendarTasks(storedTasks, storedDates);
       const mergedTasks = autoCal.length ? [...autoCal, ...storedTasks] : storedTasks;
       setTasks(mergedTasks);
@@ -236,13 +408,16 @@ export function App() {
       setAnnouncements(nextAlerts);
       kvSet('announcements', nextAlerts);
 
-      setBootstrapped(true);
+      if (boot.profile.unlocked && boot.profile.profileId) {
+        await loadScopedUserState(boot.profile.profileId);
+      }
+
+      if (active) setBootstrapped(true);
     })();
     return () => {
       active = false;
     };
-  }, []);
-
+  }, [loadScopedUserState]);
   const revision = React.useRef(0);
   const lastPresencePingRef = React.useRef({ profileId: '', at: 0 });
   const pingIfDue = useCallback(async (target: UserProfile) => {
@@ -256,6 +431,13 @@ export function App() {
     revision.current++;
     const fresh = createDefaultProfile();
     setProfile(fresh);
+    setSessionStatus('SIGNED_OUT');
+    setEditorState(null);
+    setSavedProjects([]);
+    setAiMessages([]);
+    setNotes([]);
+    setSyncQueue([]);
+    setShowNotifModal(false);
     setRoster([]);
     setQrDisplayPayload(null);
     setShowAccessModal(false);
@@ -279,7 +461,7 @@ export function App() {
         }
         let updatedProf = targetProfile;
         if (res.ok && res.templateIds) {
-          const known = new Set(officialTemplates.map(t => t.id));
+          const known = new Set(cloudOfficialTemplates.map(t => t.id));
           setMissingTemplateIds(res.templateIds.filter(id => !known.has(id)));
         }
         if (res.users) {
@@ -306,6 +488,10 @@ export function App() {
         if (res.guides && res.guides.length) {
           setGuides(res.guides);
           await kvSet('squad_guides', res.guides);
+        }
+        if (res.videoGuides) {
+          setVideoGuides(res.videoGuides);
+          await kvSet('video_guides', res.videoGuides);
         }
         if (res.ideas) {
           setIdeas(res.ideas);
@@ -369,7 +555,7 @@ export function App() {
         setSyncingCloud(false);
       }
     },
-    [announcements, customDates, showToast, resetSession, pingIfDue, officialTemplates]
+    [announcements, customDates, showToast, resetSession, pingIfDue, cloudOfficialTemplates]
   );
 
   // Run initial cloud sync once unlocked & bootstrapped
@@ -384,20 +570,12 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bootstrapped, profile.unlocked, profile.session, isOnline]);
 
-  // Gentle presence heartbeat: at most once every 3 minutes while visible & online
+  // Sync exact-deadline tasks to Web Push scheduler whenever tasks change while online
   useEffect(() => {
-    if (!bootstrapped || !profile.unlocked || !profile.session || !isOnline) return;
-    const maybePing = () => {
-      if (document.visibilityState !== 'visible') return;
-      void pingIfDue(profile);
-    };
-    const timer = setInterval(maybePing, 60_000);
-    document.addEventListener('visibilitychange', maybePing);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', maybePing);
-    };
-  }, [bootstrapped, profile, isOnline, pingIfDue]);
+    if (bootstrapped && profile.unlocked && isOnline && ['ADMIN', 'TRUSTED'].includes(profile.role)) {
+      syncTrackedTasksForPush(tasks);
+    }
+  }, [bootstrapped, profile.unlocked, profile.role, isOnline, tasks]);
 
   const sending = React.useRef(false);
   const sendCloudMutation = useCallback(
@@ -406,7 +584,7 @@ export function App() {
       const result = isOnline ? await postGasAction(profile, body) : { ok: false, retry: true };
       if (result.ok) return true;
       if (result.retry) {
-        const entry = await enqueueSyncItem({ kind, label, payload: body, ownerId: profile.profileId });
+        const entry = await enqueueSyncItem({ kind, label, payload: body }, profile.profileId);
         setSyncQueue(prev => [...prev, entry]);
         showToast('Изменения сохранены в очереди');
       } else {
@@ -440,37 +618,45 @@ export function App() {
   useEffect(() => {
     if (isOnline && profile.unlocked) void flushSyncQueue();
   }, [isOnline, profile.unlocked]);
+  const handleSaveProfile = useCallback(
+    async (next: UserProfile) => {
+      revision.current++;
+      const prevProfileId = profile.profileId;
+      const saved = await persistProfile({ ...next, gasUrl: ROSTER_URL });
+      setProfile(saved);
+      if (saved.unlocked) {
+        setSessionStatus(isOnline ? 'AUTHENTICATED' : 'OFFLINE_ALLOWED');
+        if (saved.profileId !== prevProfileId || !profile.unlocked) {
+          await loadScopedUserState(saved.profileId);
+        }
+      }
 
-  const handleSaveProfile = async (next: UserProfile) => {
-    revision.current++;
-    const saved = await persistProfile({ ...next, gasUrl: ROSTER_URL });
-    setProfile(saved);
-    // Update local roster entry immediately so Staff view never feels stale
-    setRoster((prev) => {
-      const idx = prev.findIndex((m) => m.profileId === saved.profileId);
-      const entry: RosterMember = {
-        profileId: saved.profileId,
-        deviceId: saved.deviceId,
-        linkedDeviceIds: saved.linkedDeviceIds,
-        nickname: saved.nickname,
-        role: saved.role,
-        avatarEmoji: saved.avatarEmoji,
-        avatarPhotoDataUrl: saved.avatarPhotoDataUrl,
-        vkUrl: saved.vkUrl,
-        phoneEncrypted: saved.phoneEncrypted,
-        isBlocked: saved.isBlocked,
-        lastSeenMillis: Date.now(),
-      };
-      const updated = idx >= 0 ? prev.map((m, i) => (i === idx ? entry : m)) : [entry, ...prev];
-      kvSet('squad_roster', updated);
-      return updated;
-    });
+      setRoster((prev) => {
+        const idx = prev.findIndex((m) => m.profileId === saved.profileId);
+        const entry: RosterMember = {
+          profileId: saved.profileId,
+          deviceId: saved.deviceId,
+          linkedDeviceIds: saved.linkedDeviceIds,
+          nickname: saved.nickname,
+          role: saved.role,
+          avatarEmoji: saved.avatarEmoji,
+          avatarPhotoDataUrl: saved.avatarPhotoDataUrl,
+          vkUrl: saved.vkUrl,
+          phoneEncrypted: saved.phoneEncrypted,
+          isBlocked: saved.isBlocked,
+          lastSeenMillis: Date.now(),
+        };
+        const updated = idx >= 0 ? prev.map((m, i) => (i === idx ? entry : m)) : [entry, ...prev];
+        kvSet('squad_roster', updated);
+        return updated;
+      });
 
-    if (profile.unlocked && saved.unlocked) {
-      const confirmed = isOnline && await pushUserPresence(saved);
-      showToast(confirmed ? 'Профиль обновлён' : 'Изменения профиля сохранены только на устройстве');
-    }
-  };
+      if (profile.unlocked && saved.unlocked) {
+        const confirmed = isOnline && await pushUserPresence(saved);
+        showToast(confirmed ? 'Профиль обновлён' : 'Изменения профиля сохранены только на устройстве');
+      }
+    }, [profile, isOnline, showToast, loadScopedUserState]
+  );
 
   const openMemberQr = async (member: RosterMember, create: boolean) => {
     const self = member.profileId === profile.profileId;
@@ -497,13 +683,13 @@ export function App() {
     });
   };
 
-  const addOfficial = useCallback((template: CollageTemplate) => {
-    setOfficialTemplates(prev => prev.some(t => t.id === template.id) ? prev : [template, ...prev]);
+  const addCloudOfficial = useCallback((template: CollageTemplate) => {
+    setCloudOfficialTemplates(prev => prev.some(t => t.id === template.id) ? prev : [template, ...prev]);
   }, []);
 
   useEffect(() => {
-    if (officialTemplates.length) void kvSet('official_templates', officialTemplates);
-  }, [officialTemplates]);
+    if (cloudOfficialTemplates.length) void kvSet('official_templates', cloudOfficialTemplates);
+  }, [cloudOfficialTemplates]);
 
   // Only download new frames, without delaying the rest of the squad sync.
   useEffect(() => {
@@ -514,13 +700,13 @@ export function App() {
         if (!active) return;
         const result = await postGasAction(profile, { action: 'template_get', templateId: id });
         if (!active || result.expired) return;
-        if (result.ok && result.template?.id === id) addOfficial(result.template);
+        if (result.ok && result.template?.id === id) addCloudOfficial(result.template);
         else showToast(result.error || 'Не удалось загрузить шаблон');
       }
     };
     void loadMissing();
     return () => { active = false; };
-  }, [missingTemplateIds, profile.session, profile.unlocked, isOnline, addOfficial, showToast]);
+  }, [missingTemplateIds, profile.session, profile.unlocked, isOnline, addCloudOfficial, showToast]);
 
   const publishTemplate = async (template: CollageTemplate) => {
     if (publishingId || profile.role !== 'ADMIN') return;
@@ -534,209 +720,816 @@ export function App() {
         showToast(result.error || 'Штаб не подтвердил публикацию');
         return;
       }
-      addOfficial(result.template);
+      addCloudOfficial(result.template);
+      void dispatchPushTaskEvent({ taskId: template.id, eventType: 'OFFICIAL_TEMPLATE', recipientProfileIds: roster.map(m => m.profileId), title: 'Новый шаблон Штаба', body: template.name, version: template.id });
       showToast('Шаблон опубликован для всего отряда');
     } finally {
       setPublishingId(null);
     }
   };
-
-  const allTemplates = useMemo(() => {
-    const published = new Set(officialTemplates.map(t => t.id));
-    if (templateFilter === 'MINE') {
-      return customTemplates.map(t => published.has(t.id) ? { ...t, isOfficialTemplate: true } : t);
-    }
-    const local = customTemplates.filter(t => !published.has(t.id));
-    return [...officialTemplates, ...local, ...BUILTIN_TEMPLATES];
-  }, [customTemplates, officialTemplates, templateFilter]);
+  const officialTemplates = useMemo(
+    () => [...cloudOfficialTemplates, ...BUILTIN_TEMPLATES],
+    [cloudOfficialTemplates]
+  );
+  const allTemplates = useMemo(
+    () => [...customTemplates, ...officialTemplates],
+    [customTemplates, officialTemplates]
+  );
 
   const unreadCount = useMemo(
     () => announcements.filter((a) => !a.readByMe).length,
     [announcements]
   );
 
-  if (!bootstrapped) {
-    return (
-      <div className="min-h-dvh bg-[#070B0D] flex items-center justify-center text-xs text-[#A7B5BC]">
-        Загрузка Аванпоста...
-      </div>
-    );
-  }
+  const completedLessonIds = useMemo(
+    () =>
+      Object.values(lessonProgress)
+        .filter((l) => l.completed)
+        .map((l) => l.lessonId),
+    [lessonProgress]
+  );
 
-  if (!profile.unlocked) {
-    return <AuthGateScreen profile={profile} onUnlock={handleSaveProfile} />;
-  }
+  const markLessonComplete = useCallback(
+    (lessonId: string) => {
+      if (!profile.profileId) return;
+      const meta = LESSONS_CATALOG.find((l) => l.id === lessonId);
+      setLessonProgress((prev) => {
+        const next: Record<string, LessonProgressRecord> = {
+          ...prev,
+          [lessonId]: {
+            lessonId,
+            version: meta?.version || 1,
+            completed: true,
+            skipped: false,
+            currentStep: meta?.steps.length || 1,
+            updatedAtMs: Date.now(),
+          },
+        };
+        kvSet(scopedKey(profile.profileId, 'lesson_progress'), next);
+        return next;
+      });
+    },
+    [profile.profileId]
+  );
 
-  if (profile.isBlocked) {
-    return (
-      <div className="min-h-dvh bg-[#070B0D] text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
-        <ShieldAlert className="w-12 h-12 text-[#FF009D]" />
-        <h1 className="text-lg font-extrabold">Доступ ограничен</h1>
-        <p className="text-xs text-[#A7B5BC] max-w-xs">
-          Администратор пресс-центра временно приостановил доступ для этого профиля.
-        </p>
-        <button
-          type="button"
-          onClick={() => syncWithCloud(profile, false)}
-          className="rounded-xl bg-[#0BFF11] px-4 py-2.5 text-xs font-extrabold text-[#070B0D]"
-        >
-          Проверить статус ↻
-        </button>
-      </div>
-    );
-  }
+  // Stage 18: Daily tip (1 per calendar day) + What's New
+  const todayKey = getTodayDateKey();
+  const activeTip = useMemo(() => {
+    if (settings.tipsEnabled === false) return null;
+    if (tipState.dismissedTipDateKey === todayKey) return null;
+    if (tipState.lastTipDateKey === todayKey && tipState.lastTipId) {
+      return DAILY_TIPS.find((t) => t.id === tipState.lastTipId) || DAILY_TIPS[0];
+    }
+    const dayNumber = Math.floor(Date.now() / (24 * 60 * 60 * 1000));
+    return DAILY_TIPS[dayNumber % DAILY_TIPS.length];
+  }, [settings.tipsEnabled, tipState.dismissedTipDateKey, tipState.lastTipDateKey, tipState.lastTipId, todayKey]);
 
-  if (editorState) {
+  const activeWhatsNew = useMemo(() => {
     return (
-      <>
-        <CollageEditor
-          editorState={editorState}
-          isLiteMode={settings.isLiteMode}
-          defaultExportFormat={settings.defaultExportFormat}
-          onChangeState={setEditorState}
-          onSaveProject={async (st) => {
-            const proj: SavedProject = {
-              projectId: st.projectId,
-              projectName: st.projectName,
-              template: st.template,
-              slotStates: st.slotStates,
-              textOverlays: st.textOverlays,
-              inversionStrokes: st.inversionStrokes,
-              customOverlayUrl: st.customOverlayUrl,
-              customBackgroundHex: st.customBackgroundHex,
-              badgeTitleOverride: st.badgeTitleOverride,
-              postCaptionText: st.postCaptionText,
-              linkedTaskId: st.linkedTaskId,
-              updatedAt: Date.now(),
-            };
-            await saveProject(proj);
-            const list = await listProjects();
-            setSavedProjects(list);
-          }}
-          onBack={() => setEditorState(null)}
-          onSendToAiWithPhoto={(imgUrl, hint) => {
-            setEditorState(null);
-            setPendingAiImage(imgUrl);
-            if (!linkedTask) {
-              setLinkedTask({
-                id: `photo_${Date.now()}`,
-                title: editorState.projectName,
-                description: hint,
-                origin: 'STAFF',
-                linkedPrompt: hint,
-                status: 'Свободна',
-                createdBy: profile.nickname,
-                createdAtMs: Date.now(),
-                updatedAtMs: Date.now(),
-              });
-            }
-            setActiveTab('AI');
-          }}
-          onShowToast={showToast}
-        />
-        {toastMsg && (
-          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 rounded-xl border border-[#0BFF11] bg-[#0E1417] px-4 py-2 text-xs font-bold text-white shadow-2xl">
-            {toastMsg}
-          </div>
-        )}
-      </>
+      WHATS_NEW_RELEASES.find(
+        (rel) => tipState.seenWhatsNewVersions?.[rel.featureKey] !== rel.version
+      ) || null
     );
-  }
+  }, [tipState.seenWhatsNewVersions]);
+
+  const showFirstRunGuideCard =
+    !tipState.onboardingDismissed && !completedLessonIds.includes('first_collage');
+
+  // Stage 14: Soft Push Opt-in prompt after claiming/taking a task
+  const maybePromptPushAfterAction = useCallback(async () => {
+    if (settings.pushPromptNeverAsk) return;
+    if ((settings.pushPromptDismissedCount || 0) >= 2) return;
+    if (settings.pushPromptSnoozeUntilMs && Date.now() < settings.pushPromptSnoozeUntilMs) return;
+    const state = await getPushClientState(profile.profileId);
+    if (state.status === 'default' || state.status === 'unsubscribed') {
+      setShowSoftPushPrompt(true);
+    }
+  }, [
+    profile.profileId,
+    settings.pushPromptDismissedCount,
+    settings.pushPromptNeverAsk,
+    settings.pushPromptSnoozeUntilMs,
+  ]);
+
+  // Stage 09: Atomic task claim with conflict handling
+  const handleClaimTask = useCallback(
+    async (task: SquadTask) => {
+      const updatedTask: SquadTask = {
+        ...task,
+        status: 'Взял',
+        assigneeNickname: profile.nickname,
+        assigneeProfileId: profile.profileId,
+        updatedAtMs: Date.now(),
+      };
+
+
+      if (!isOnline) return showToast('Чтобы взять задачу, подключитесь к интернету');
+      let result = await postGasAction(profile, { action: 'task_claim', taskId: task.id, task: updatedTask });
+      if (result.error === 'Неизвестная операция' && profile.role === 'MEMBER') {
+        result = await postGasAction(profile, { action: 'task_update', task: updatedTask });
+      }
+      if (!result.ok) {
+        showToast(result.error || 'Штаб не подтвердил назначение');
+        await syncWithCloud(profile, true);
+        return;
+      }
+      setTasks((prev) => {
+        const next = prev.map((t) => (t.id === task.id ? updatedTask : t));
+        kvSet('squad_tasks', next);
+        return next;
+      });
+      showToast('Задача закреплена за вами');
+      maybePromptPushAfterAction();
+    },
+    [isOnline, maybePromptPushAfterAction, profile, showToast, syncWithCloud]
+  );
+
+  // Stage 11: Task review / submission workflow
+  const handleReviewTask = useCallback(
+    async (
+      task: SquadTask,
+      decision: 'SUBMIT' | 'APPROVE' | 'CHANGES_REQUESTED',
+      comment?: string,
+      vkUrl?: string
+    ) => {
+      const nextTask: SquadTask = { ...task, updatedAtMs: Date.now() };
+      if (decision === 'SUBMIT') {
+        nextTask.status = 'В работе';
+        nextTask.reviewStatus = 'PENDING_REVIEW';
+        nextTask.submissionVersion = (task.submissionVersion || 0) + 1;
+        nextTask.submissionComment = comment || undefined;
+        nextTask.submittedByProfileId = profile.profileId;
+        nextTask.submittedAtMs = Date.now();
+        if (vkUrl) nextTask.vkPostUrl = vkUrl;
+      } else if (decision === 'APPROVE') {
+        nextTask.status = 'Готово';
+        nextTask.reviewStatus = 'APPROVED';
+        nextTask.reviewedByNickname = profile.nickname;
+        nextTask.reviewedAtMs = Date.now();
+        if (comment) nextTask.reviewerComment = comment;
+      } else {
+        nextTask.status = 'В работе';
+        nextTask.reviewStatus = 'CHANGES_REQUESTED';
+        nextTask.reviewerComment = comment || 'Нужны небольшие правки';
+        nextTask.reviewedByNickname = profile.nickname;
+        nextTask.reviewedAtMs = Date.now();
+      }
+
+      if (!isOnline) return showToast('Для сдачи и проверки нужен интернет');
+      const result = await postGasAction(profile, { action: 'task_review_update', task: nextTask });
+      if (!result.ok) {
+        showToast(result.error || 'Штаб не подтвердил изменение');
+        await syncWithCloud(profile, true);
+        return;
+      }
+      setTasks((prev) => {
+        const next = prev.map((t) => (t.id === task.id ? nextTask : t));
+        kvSet('squad_tasks', next);
+        return next;
+      });
+      if (decision === 'SUBMIT') {
+        const staffIds = roster
+          .filter((m) => m.role === 'ADMIN' || m.role === 'TRUSTED')
+          .map((m) => m.profileId);
+        dispatchPushTaskEvent({
+          taskId: nextTask.id,
+          eventType: 'SUBMITTED_FOR_REVIEW',
+          recipientProfileIds: staffIds,
+          title: 'Работа отправлена на проверку',
+          body: `${profile.nickname}: ${nextTask.title}`,
+          version: nextTask.submissionVersion || nextTask.updatedAtMs,
+        });
+        showToast('Работа отправлена на проверку');
+        maybePromptPushAfterAction();
+      } else if (decision === 'APPROVE' && nextTask.assigneeProfileId) {
+        dispatchPushTaskEvent({
+          taskId: nextTask.id,
+          eventType: 'APPROVED',
+          recipientProfileIds: [nextTask.assigneeProfileId],
+          title: 'Задача принята',
+          body: `${nextTask.title} · Принял: ${profile.nickname}`,
+          version: nextTask.updatedAtMs,
+        });
+        showToast('Работа принята ✓');
+      } else if (decision === 'CHANGES_REQUESTED' && nextTask.assigneeProfileId) {
+        dispatchPushTaskEvent({
+          taskId: nextTask.id,
+          eventType: 'CHANGES_REQUESTED',
+          recipientProfileIds: [nextTask.assigneeProfileId],
+          title: 'Нужны правки по задаче',
+          body: `${nextTask.title}: ${nextTask.reviewerComment}`,
+          version: nextTask.updatedAtMs,
+        });
+        showToast('Возвращено на доработку');
+      }
+    },
+    [isOnline, maybePromptPushAfterAction, profile, roster, syncWithCloud, showToast]
+  );
+
+  // Stage 08: Insert AI-generated post into existing collage or create a new one
+  const handleApplyAiTextToCollage = useCallback(
+    (postText: string, target: 'CURRENT' | 'NEW') => {
+      const headline = postText
+        .split('\n')
+        .map((s) => s.trim())
+        .find(Boolean)
+        ?.slice(0, 80) || 'ССО «Авангард»';
+
+      const newOverlay = {
+        id: `txt_ai_${Date.now()}`,
+        text: headline,
+        xFraction: 0.5,
+        yFraction: 0.82,
+        fontSizeSp: 28,
+        colorHex: '#FFFFFF',
+        fontOption: 'Dela Gothic One',
+        backdropStyle: 'NONE',
+        rotationDegrees: 0,
+        isBold: true,
+      };
+
+      if (target === 'CURRENT' && savedProjects[0]) {
+        const proj = savedProjects[0];
+        const st = createInitialEditorState(proj.template, proj, false, proj.linkedTaskId || null);
+        setEditorState({
+          ...st,
+          textOverlays: [...st.textOverlays, newOverlay],
+          postCaptionText: postText,
+          hasUserEdits: true,
+        });
+        showToast('Заголовок и подпись добавлены в проект');
+        return;
+      }
+
+      const defaultTpl =
+        officialTemplates.find((t) => t.mode === 'POST_COLLAGE') || BUILTIN_TEMPLATES[0];
+      const st = createInitialEditorState(defaultTpl, null, true, linkedTask?.id || null);
+      setEditorState({
+        ...st,
+        textOverlays: [...st.textOverlays, newOverlay],
+        postCaptionText: postText,
+        hasUserEdits: true,
+      });
+      showToast('Создан новый коллаж с текстом поста');
+    },
+    [linkedTask?.id, officialTemplates, savedProjects, showToast]
+  );
+
+  const handlePrepareGuideStep = useCallback((lesson: LessonCatalogItem, stepIndex: number) => {
+    setEditorState(null);
+    setShowProfileModal(false);
+    setShowNotifModal(false);
+    setShowAccessModal(false);
+    if (lesson.id === 'first_collage' || lesson.category === 'CREATE') {
+      setActiveTab('CREATE');
+      setCreateSubView('HUB');
+      return;
+    }
+    if (lesson.id === 'resume_project') {
+      if (stepIndex === 1) {
+        setActiveTab('HOME');
+      } else {
+        setActiveTab('CREATE');
+        setCreateSubView('HUB');
+      }
+      return;
+    }
+    if (lesson.category === 'AI') {
+      setActiveTab('CREATE');
+      setCreateSubView('AI');
+    } else if (lesson.category === 'TASKS') {
+      setActiveTab('TASKS');
+      setTasksSubTab('FEED');
+    } else if (lesson.category === 'PWA' || lesson.category === 'AUTH') {
+      setActiveTab('HOME');
+    }
+  }, []);
+
+  const navItems = [
+    { id: 'HOME' as const, label: 'Главная', icon: Home, guide: 'nav-home' },
+    { id: 'CREATE' as const, label: 'Создать', icon: Layers, guide: 'nav-create' },
+    { id: 'TASKS' as const, label: 'Задачи', icon: CheckSquare, guide: 'nav-tasks' },
+    { id: 'MATERIALS' as const, label: 'Материалы', icon: BookOpen, guide: 'nav-materials' },
+  ];
+
+  const badgeCount = unreadCount + syncQueue.length;
 
   return (
-    <div className="min-h-dvh bg-[#070B0D] text-white flex flex-col">
-      {/* Top App Bar */}
-      <header className="sticky top-0 z-30 border-b border-[#232F36] bg-[#0E1417]/95 backdrop-blur px-3 py-2.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <img
-            src="/assets/img_avanpost_logo.png"
-            alt="Аванпост"
-            className="w-8 h-8 rounded-lg object-contain bg-[#070B0D] p-0.5 border border-[#232F36]"
-          />
-          <div className="min-w-0">
-            <h1 className="font-['Dela_Gothic_One'] text-sm tracking-wide text-white leading-tight truncate">
-              АВАНПОСТ
-            </h1>
-            <p className="text-[10px] font-bold text-[#0BFF11] truncate">ССО «Авангард»</p>
-          </div>
+    <div ref={appContainerRef} className="@container min-h-dvh bg-[#070B0D] text-white">
+      {!bootstrapped || sessionStatus === 'LOADING' ? (
+        <div className="min-h-dvh bg-[#070B0D] flex items-center justify-center text-xs text-[#A7B5BC]">
+          Загрузка Аванпоста...
         </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {/* Lite / Pro Mode Toggle */}
+      ) : !profile.unlocked || sessionStatus === 'SIGNED_OUT' || sessionStatus === 'EXPIRED' ? (
+        <AuthGateScreen profile={profile} onUnlock={handleSaveProfile} />
+      ) : profile.isBlocked && profile.role !== 'ADMIN' ? (
+        <div className="min-h-dvh bg-[#070B0D] text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
+          <ShieldAlert className="w-12 h-12 text-[#FF009D]" />
+          <h1 className="text-lg font-extrabold">Доступ ограничен</h1>
+          <p className="text-xs text-[#A7B5BC] max-w-xs">
+            Администратор пресс-центра временно приостановил доступ для этого профиля.
+          </p>
           <button
             type="button"
-            onClick={() => {
-              const nextLite = !settings.isLiteMode;
-              setSettings((prev) => ({ ...prev, isLiteMode: nextLite }));
-              showToast(nextLite ? 'Режим Лайт: только базовые инструменты' : 'Режим Про: все инструменты');
+            onClick={() => syncWithCloud(profile, false)}
+            className="rounded-xl bg-[#0BFF11] px-4 py-2.5 text-xs font-extrabold text-[#070B0D]"
+          >
+            Проверить статус ↻
+          </button>
+        </div>
+      ) : editorState ? (
+        <>
+          <CollageEditor
+            editorState={editorState}
+            isLiteMode={settings.isLiteMode}
+            alwaysShowAllTools={settings.alwaysShowAllTools}
+            defaultExportFormat={settings.defaultExportFormat}
+            profile={profile}
+            availableTemplates={allTemplates}
+            onToggleAllTools={(next) =>
+              setSettings((prev) => ({
+                ...prev,
+                alwaysShowAllTools: next,
+                isLiteMode: !next,
+              }))
+            }
+            onChangeState={setEditorState}
+            onSaveProject={async (st) => {
+              const proj: SavedProject = {
+                ownerProfileId: profile.profileId,
+                projectId: st.projectId,
+                projectName: st.projectName,
+                template: st.template,
+                slotStates: st.slotStates,
+                textOverlays: st.textOverlays,
+                inversionStrokes: st.inversionStrokes,
+                customOverlayUrl: st.customOverlayUrl,
+                customBackgroundHex: st.customBackgroundHex,
+                badgeTitleOverride: st.badgeTitleOverride,
+                postCaptionText: st.postCaptionText,
+                linkedTaskId: st.linkedTaskId,
+                updatedAt: Date.now(),
+              };
+              const saveRes = await saveProject(proj, profile.profileId);
+              if (saveRes.ok) {
+                const list = await listProjects(profile.profileId);
+                setSavedProjects(list);
+              }
+              return saveRes;
             }}
-            className={`rounded-xl border px-2.5 py-1.5 text-[11px] font-extrabold transition ${
-              settings.isLiteMode
-                ? 'border-[#232F36] bg-[#151D22] text-[#A7B5BC]'
-                : 'border-[#01A824] bg-[#151D22] text-[#0BFF11]'
-            }`}
-          >
-            {settings.isLiteMode ? 'Лайт' : 'Про'}
-          </button>
+            onBack={() => setEditorState(null)}
+            onReturnToTask={(taskId) => {
+              setEditorState(null);
+              setFocusedTaskId(taskId);
+              setActiveTab('TASKS');
+              setTasksSubTab('FEED');
+            }}
+            onSendToAiWithPhoto={(imgUrl, hint) => {
+              setEditorState(null);
+              setPendingAiImage(imgUrl);
+              if (!linkedTask) {
+                setLinkedTask({
+                  id: `photo_${Date.now()}`,
+                  title: editorState.projectName,
+                  description: hint,
+                  origin: 'STAFF',
+                  linkedPrompt: hint,
+                  status: 'Свободна',
+                  createdBy: profile.nickname,
+                  createdAtMs: Date.now(),
+                  updatedAtMs: Date.now(),
+                });
+              }
+              setActiveTab('CREATE');
+              setCreateSubView('AI');
+            }}
+            onShowToast={showToast}
+          />
+          {toastMsg && (
+            <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 rounded-xl border border-[#0BFF11] bg-[#0E1417] px-4 py-2 text-xs font-bold text-white shadow-2xl">
+              {toastMsg}
+            </div>
+          )}
+        </>
+      ) : (
+        <div className={`min-h-dvh flex ${viewport.isPhone ? 'flex-col' : 'flex-row'}`}>
+          {/* TABLET PORTRAIT: Compact Navigation Rail (w-20, 640–959px) */}
+          {viewport.isTabletPortrait && (
+            <aside className="w-20 shrink-0 sticky top-0 h-dvh border-r border-[#232F36] bg-[#0E1417] flex flex-col items-center justify-between py-3 px-1.5 z-30">
+              <button
+                type="button"
+                onClick={() => setActiveTab('HOME')}
+                className="flex flex-col items-center gap-1"
+                title="АВАНПОСТ"
+              >
+                <img
+                  src="/assets/img_avanpost_logo.png"
+                  alt="Аванпост"
+                  className="w-10 h-10 rounded-xl object-contain bg-[#070B0D] p-1 border border-[#232F36]"
+                />
+                <span className="text-[9px] font-extrabold tracking-wider text-[#0BFF11]">
+                  АВАНПОСТ
+                </span>
+              </button>
 
-          {/* Bell Icon (Notifications + Sync Queue ONLY) */}
-          <button
-            type="button"
-            onClick={() => setShowNotifModal(true)}
-            className="relative p-2 rounded-xl border border-[#232F36] bg-[#151D22] text-white"
-            aria-label="Уведомления"
-          >
-            <Bell className="w-4 h-4" />
-            {(unreadCount > 0 || syncQueue.length > 0) && (
-              <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-[#FF009D] text-[10px] font-extrabold text-white flex items-center justify-center">
-                {unreadCount + syncQueue.length}
-              </span>
+              <nav className="w-full space-y-1.5">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-guide={item.guide}
+                      onClick={() => setActiveTab(item.id)}
+                      className={`w-full py-2.5 px-1 rounded-xl flex flex-col items-center justify-center gap-1 transition ${
+                        active
+                          ? 'bg-[#0BFF11]/12 text-[#0BFF11] border border-[#0BFF11]/40'
+                          : 'text-[#A7B5BC] hover:text-white border border-transparent'
+                      }`}
+                    >
+                      <Icon className="w-5 h-5" />
+                      <span className="text-[10px] font-bold leading-none truncate max-w-full">
+                        {item.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <div className="flex flex-col items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNotifModal(true)}
+                  className="relative w-11 h-11 flex items-center justify-center rounded-xl border border-[#232F36] bg-[#151D22] text-white"
+                  aria-label="Уведомления"
+                >
+                  <Bell className="w-4 h-4" />
+                  {badgeCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-[#FF009D] text-[10px] font-extrabold text-white flex items-center justify-center">
+                      {badgeCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-guide="header-profile"
+                  onClick={() => setShowProfileModal(true)}
+                  className="w-11 h-11 rounded-xl border border-[#232F36] bg-[#151D22] overflow-hidden flex items-center justify-center text-base"
+                  aria-label="Мой профиль"
+                >
+                  {profile.avatarPhotoDataUrl ? (
+                    <img
+                      src={profile.avatarPhotoDataUrl}
+                      alt={profile.nickname}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span>{profile.avatarEmoji || '⚡'}</span>
+                  )}
+                </button>
+              </div>
+            </aside>
+          )}
+
+          {/* TABLET LANDSCAPE / DESKTOP: Expanded Navigation Sidebar (w-[228px], >=960px) */}
+          {viewport.isWide && (
+            <aside className="w-[228px] shrink-0 sticky top-0 h-dvh border-r border-[#232F36] bg-[#0E1417] flex flex-col justify-between p-3 z-30">
+              <div className="space-y-4">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('HOME')}
+                  className="w-full flex items-center gap-2.5 text-left"
+                >
+                  <img
+                    src="/assets/img_avanpost_logo.png"
+                    alt="Аванпост"
+                    className="w-9 h-9 rounded-xl object-contain bg-[#070B0D] p-1 border border-[#232F36] shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <h1 className="font-['Dela_Gothic_One'] text-sm tracking-wide text-white leading-tight truncate">
+                      АВАНПОСТ
+                    </h1>
+                    <p className="text-[11px] font-bold text-[#0BFF11] truncate">ССО «Авангард»</p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setWizardRequest({ mode: 'POST_COLLAGE', template: null })}
+                  className="w-full min-h-[42px] rounded-xl bg-[#0BFF11] text-[#070B0D] px-3 py-2 text-xs font-extrabold flex items-center justify-center gap-1.5 hover:brightness-105"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Новый коллаж</span>
+                </button>
+
+                <nav className="space-y-1">
+                  {navItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-guide={item.guide}
+                        onClick={() => setActiveTab(item.id)}
+                        className={`w-full min-h-[42px] rounded-xl px-3 py-2 flex items-center gap-2.5 text-xs font-extrabold transition ${
+                          active
+                            ? 'bg-[#0BFF11]/12 text-[#0BFF11] border border-[#0BFF11]/40'
+                            : 'text-[#A7B5BC] hover:text-white border border-transparent hover:bg-[#151D22]'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
+              </div>
+
+              <div className="space-y-2 border-t border-[#232F36] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowNotifModal(true)}
+                  className="w-full min-h-[40px] rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 flex items-center justify-between text-xs font-bold text-white hover:border-[#01A824]"
+                >
+                  <span className="flex items-center gap-2">
+                    <Bell className="w-4 h-4 text-[#0BFF11]" />
+                    <span>Уведомления</span>
+                  </span>
+                  {badgeCount > 0 && (
+                    <span className="min-w-5 h-5 px-1.5 rounded-full bg-[#FF009D] text-[10px] font-extrabold text-white flex items-center justify-center">
+                      {badgeCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  data-guide="header-profile"
+                  onClick={() => setShowProfileModal(true)}
+                  className="w-full rounded-xl border border-[#232F36] bg-[#151D22] p-2 flex items-center gap-2.5 text-left hover:border-[#01A824]"
+                >
+                  <div className="w-9 h-9 rounded-lg border border-[#232F36] bg-[#070B0D] overflow-hidden flex items-center justify-center text-base shrink-0">
+                    {profile.avatarPhotoDataUrl ? (
+                      <img
+                        src={profile.avatarPhotoDataUrl}
+                        alt={profile.nickname}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span>{profile.avatarEmoji || '⚡'}</span>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-white truncate">
+                      {profile.nickname || 'Боец'}
+                    </p>
+                    <p className="text-[10px] font-bold text-[#0BFF11]">
+                      {profile.role === 'ADMIN'
+                        ? 'Админ'
+                        : profile.role === 'TRUSTED'
+                        ? 'Доверенный'
+                        : 'Боец'}
+                    </p>
+                  </div>
+                </button>
+              </div>
+            </aside>
+          )}
+
+          {/* Right Column: Top Header (Phone only) + Banners + Main Content */}
+          <div className="flex-1 min-w-0 flex flex-col min-h-dvh">
+            {viewport.isPhone && (
+              <header className="sticky top-0 z-30 border-b border-[#232F36] bg-[#0E1417]/95 backdrop-blur px-3 py-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src="/assets/img_avanpost_logo.png"
+                    alt="Аванпост"
+                    className="w-8 h-8 rounded-lg object-contain bg-[#070B0D] p-0.5 border border-[#232F36]"
+                  />
+                  <div className="min-w-0">
+                    <h1 className="font-['Dela_Gothic_One'] text-sm tracking-wide text-white leading-tight truncate">
+                      АВАНПОСТ
+                    </h1>
+                    <p className="text-[11px] font-bold text-[#0BFF11] truncate">ССО «Авангард»</p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowNotifModal(true)}
+                    className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl border border-[#232F36] bg-[#151D22] text-white"
+                    aria-label="Уведомления"
+                  >
+                    <Bell className="w-4 h-4" />
+                    {badgeCount > 0 && (
+                      <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-[#FF009D] text-[10px] font-extrabold text-white flex items-center justify-center">
+                        {badgeCount}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    data-guide="header-profile"
+                    onClick={() => setShowProfileModal(true)}
+                    className="w-10 h-10 rounded-xl border border-[#232F36] bg-[#151D22] overflow-hidden flex items-center justify-center text-base"
+                    aria-label="Мой профиль"
+                  >
+                    {profile.avatarPhotoDataUrl ? (
+                      <img
+                        src={profile.avatarPhotoDataUrl}
+                        alt={profile.nickname}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span>{profile.avatarEmoji || '⚡'}</span>
+                    )}
+                  </button>
+                </div>
+              </header>
             )}
-          </button>
 
-          {/* User Profile Avatar */}
-          <button
-            type="button"
-            onClick={() => setShowProfileModal(true)}
-            className="w-8 h-8 rounded-xl border border-[#232F36] bg-[#151D22] overflow-hidden flex items-center justify-center text-base"
-            aria-label="Мой профиль"
-          >
-            {profile.avatarPhotoDataUrl ? (
-              <img
-                src={profile.avatarPhotoDataUrl}
-                alt={profile.nickname}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <span>{profile.avatarEmoji || '⚡'}</span>
+            <VkBrowserBanner onShowToast={showToast} />
+            <OfflineBanner queueCount={syncQueue.length} />
+            <UpdateReadyBanner
+              visible={updateReady}
+              onApply={applyUpdate}
+              onDismiss={dismissUpdate}
+            />
+
+            {/* Soft Push Opt-In Prompt (Stage 14) */}
+            {showSoftPushPrompt && (
+              <div className="mx-3 mt-2 rounded-2xl border border-[#01A824] bg-[#0E1417] p-3.5 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-extrabold text-white">Напоминать о дедлайнах и правках?</p>
+                    <p className="text-[11px] text-[#A7B5BC]">
+                      Пришлём push, когда останется 24 часа или Штаб проверит ваш пост.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setShowSoftPushPrompt(false);
+                      const res = await subscribeDeviceToPush({
+                        profileId: profile.profileId,
+                        deviceLabel: profile.nickname || 'Телефон',
+                        categories: settings.pushCategories,
+                      });
+                      if (res.ok) {
+                        showToast('Уведомления о задачах включены!');
+                      } else {
+                        showToast(res.error || 'Откройте Профиль → Уведомления');
+                      }
+                    }}
+                    className="rounded-xl bg-[#0BFF11] px-3 py-1.5 text-xs font-extrabold text-[#070B0D]"
+                  >
+                    Включить уведомления
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSoftPushPrompt(false);
+                      const count = (settings.pushPromptDismissedCount || 0) + 1;
+                      setSettings((prev) => ({
+                        ...prev,
+                        pushPromptDismissedCount: count,
+                        pushPromptSnoozeUntilMs: Date.now() + 7 * 24 * 60 * 60 * 1000,
+                        pushPromptNeverAsk: count >= 2,
+                      }));
+                    }}
+                    className="rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-1.5 text-xs font-bold text-[#A7B5BC]"
+                  >
+                    Не сейчас
+                  </button>
+                </div>
+              </div>
             )}
-          </button>
-        </div>
-      </header>
 
-      <OfflineBanner queueCount={syncQueue.length} />
-
-      {/* Main Content */}
-      <main className="flex-1 pb-20">
-        {activeTab === 'TEMPLATES' && (
-          <TemplatesScreen
-            templates={allTemplates}
-            onPublishTemplate={profile.role === 'ADMIN' ? publishTemplate : undefined}
-            publishingId={publishingId}
+            {/* Main Content */}
+            <main
+              className={`flex-1 ${
+                viewport.isPhone ? 'pb-[calc(5.5rem+env(safe-area-inset-bottom))]' : 'pb-6'
+              }`}
+            >
+        {activeTab === 'HOME' && (
+          <HomeScreen
+            profile={profile}
+            tasks={tasks}
             savedProjects={savedProjects}
-            activeFilter={templateFilter}
-            onChangeFilter={setTemplateFilter}
-            linkedTaskTitle={linkedTask?.title}
+            officialTemplates={officialTemplates}
+            activeDraftProjectId={null}
+            activeTip={activeTip}
+            activeWhatsNew={activeWhatsNew}
+            showFirstRunGuideCard={showFirstRunGuideCard}
+            onOpenTask={(task) => {
+              setFocusedTaskId(task.id);
+              setActiveTab('TASKS');
+              setTasksSubTab('FEED');
+            }}
+            onClaimFreeTask={handleClaimTask}
+            onGoToMyTasks={() => {
+              setActiveTab('TASKS');
+              setTasksSubTab('FEED');
+            }}
+            onGoToFreeTasks={() => {
+              setActiveTab('TASKS');
+              setTasksSubTab('FEED');
+            }}
+            onGoToReviewTasks={() => {
+              setActiveTab('TASKS');
+              setTasksSubTab('FEED');
+            }}
+            onGoToCalendar={() => {
+              setActiveTab('TASKS');
+              setTasksSubTab('CALENDAR');
+            }}
+            onStartCollageWizard={() => setWizardRequest({ mode: 'POST_COLLAGE', template: null })}
+            onStartAiPost={() => {
+              setActiveTab('CREATE');
+              setCreateSubView('AI');
+            }}
+            onOpenProject={(proj) =>
+              setEditorState(
+                createInitialEditorState(proj.template, proj, false, proj.linkedTaskId || null)
+              )
+            }
+            onGoToAllProjects={() => {
+              setActiveTab('CREATE');
+              setCreateSubView('PROJECTS');
+            }}
+            onPickTemplateForWizard={(tpl) =>
+              setWizardRequest({ mode: tpl.mode, template: tpl })
+            }
+            onGoToAllTemplates={() => {
+              setActiveTab('CREATE');
+              setCreateSubView('TEMPLATES');
+            }}
+            onOpenLessonStory={(lessonId) => {
+              const found = LESSONS_CATALOG.find((l) => l.id === lessonId);
+              if (found) setActiveStoryLesson(found);
+            }}
+            onOpenInteractiveTour={(lessonId) => {
+              const found = LESSONS_CATALOG.find((l) => l.id === lessonId);
+              if (found) setActiveTourLesson(found);
+            }}
+            onDismissFirstRunGuide={() => {
+              setTipState((prev) => {
+                const next = { ...prev, onboardingDismissed: true };
+                kvSet(scopedKey(profile.profileId, 'tips_whats_new'), next);
+                return next;
+              });
+            }}
+            onDismissTip={() => {
+              setTipState((prev) => {
+                const next = { ...prev, dismissedTipDateKey: todayKey, lastTipDateKey: todayKey };
+                kvSet(scopedKey(profile.profileId, 'tips_whats_new'), next);
+                return next;
+              });
+            }}
+            onDismissWhatsNew={() => {
+              if (!activeWhatsNew) return;
+              setTipState((prev) => {
+                const next: TipAndWhatsNewState = {
+                  ...prev,
+                  seenWhatsNewVersions: {
+                    ...(prev.seenWhatsNewVersions || {}),
+                    [activeWhatsNew.featureKey]: activeWhatsNew.version,
+                  },
+                };
+                kvSet(scopedKey(profile.profileId, 'tips_whats_new'), next);
+                return next;
+              });
+            }}
+          />
+        )}
+
+        {activeTab === 'CREATE' && (
+          <CreateHubScreen
+            profile={profile}
+            subView={createSubView}
+            onChangeSubView={setCreateSubView}
+            templates={allTemplates}
+            savedProjects={savedProjects}
+            linkedTask={linkedTask}
             onClearLinkedTask={() => setLinkedTask(null)}
-            onOpenTemplate={(tpl) =>
+            onStartWizard={(mode, tpl) => setWizardRequest({ mode, template: tpl || null })}
+            onOpenTemplateDirect={(tpl) =>
               setEditorState(createInitialEditorState(tpl, null, true, linkedTask?.id || null))
             }
             onOpenProject={(proj) =>
-              setEditorState(createInitialEditorState(proj.template, proj, false, proj.linkedTaskId || null))
+              setEditorState(
+                createInitialEditorState(proj.template, proj, false, proj.linkedTaskId || null)
+              )
             }
             onDeleteProject={async (projectId) => {
-              await deleteProject(projectId);
-              setSavedProjects(await listProjects());
+              await deleteProject(projectId, profile.profileId);
+              setSavedProjects(await listProjects(profile.profileId));
               showToast('Проект удалён');
             }}
             onAddCustomTemplate={async (tpl) => {
@@ -750,48 +1543,51 @@ export function App() {
               await kvSet('custom_templates', next);
               showToast('Шаблон удалён');
             }}
+            onPublishOfficialTemplate={publishTemplate}
+            onShowToast={showToast}
+            renderAiScreen={() => (
+              <AiChatScreen
+                profile={profile}
+                settings={settings}
+                messages={aiMessages}
+                songs={songs}
+                isLiteMode={settings.isLiteMode}
+                linkedTaskTitle={linkedTask?.title}
+                linkedTaskPrompt={linkedTask?.linkedPrompt || linkedTask?.description}
+                pendingImageDataUrl={pendingAiImage}
+                hasActiveDraft={savedProjects.length > 0}
+                onClearLinkedTask={() => setLinkedTask(null)}
+                onClearPendingImage={() => setPendingAiImage(null)}
+                onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+                onAddMessage={(msg) => {
+                  setAiMessages((prev) => {
+                    const next = [...prev, msg].slice(-40);
+                    kvSet(scopedKey(profile.profileId, 'ai_messages'), next);
+                    return next;
+                  });
+                }}
+                onClearMessages={() => {
+                  setAiMessages([]);
+                  kvSet(scopedKey(profile.profileId, 'ai_messages'), []);
+                }}
+                onUpdateSongs={(nextSongs) => {
+                  setSongs(nextSongs);
+                  kvSet('squad_songs', nextSongs);
+                  if (profile.role === 'ADMIN' || profile.role === 'TRUSTED') {
+                    sendCloudMutation('songs_replace', 'Обновление базы песен', {
+                      action: 'songs_replace',
+                      songs: nextSongs,
+                    });
+                  }
+                }}
+                onApplyTextToCollage={handleApplyAiTextToCollage}
+                syncingCloud={syncingCloud}
+                onRefreshCloud={() => syncWithCloud(profile, false)}
+                onShowToast={showToast}
+              />
+            )}
           />
         )}
-
-        {activeTab === 'AI' && (
-          <AiChatScreen
-            profile={profile}
-            settings={settings}
-            messages={aiMessages}
-            songs={songs}
-            isLiteMode={settings.isLiteMode}
-            linkedTaskTitle={linkedTask?.title}
-            linkedTaskPrompt={linkedTask?.linkedPrompt || linkedTask?.description}
-            pendingImageDataUrl={pendingAiImage}
-            onClearLinkedTask={() => setLinkedTask(null)}
-            onClearPendingImage={() => setPendingAiImage(null)}
-            onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
-            onAddMessage={(msg) => {
-              setAiMessages((prev) => {
-                const next = [...prev, msg].slice(-40);
-                kvSet('ai_messages', next);
-                return next;
-              });
-            }}
-            onClearMessages={() => {
-              setAiMessages([]);
-              kvSet('ai_messages', []);
-            }}
-              onUpdateSongs={(nextSongs) => {
-                setSongs(nextSongs);
-                kvSet('squad_songs', nextSongs);
-                if (profile.role === 'ADMIN' || profile.role === 'TRUSTED') {
-                  sendCloudMutation('songs_replace', 'Обновление базы песен', {
-                    action: 'songs_replace',
-                    songs: nextSongs,
-                  });
-                }
-              }}
-              syncingCloud={syncingCloud}
-              onRefreshCloud={() => syncWithCloud(profile, false)}
-              onShowToast={showToast}
-            />
-          )}
 
         {activeTab === 'TASKS' && (
           <TasksHubScreen
@@ -801,6 +1597,10 @@ export function App() {
             tasks={tasks}
             roster={roster}
             customDates={customDates}
+            allTemplates={allTemplates}
+            focusedTaskId={focusedTaskId}
+            onClearFocusedTask={() => setFocusedTaskId(null)}
+            isOnline={isOnline}
             syncingCloud={syncingCloud}
             onRefreshCloud={() => syncWithCloud(profile, false)}
             onSaveTask={(task) => {
@@ -815,6 +1615,8 @@ export function App() {
                 task,
               });
             }}
+            onClaimTask={handleClaimTask}
+            onReviewTask={handleReviewTask}
             onDeleteTask={(taskId) => {
               const next = tasks.filter((t) => t.id !== taskId);
               setTasks(next);
@@ -826,12 +1628,21 @@ export function App() {
             }}
             onOpenTaskInTemplate={(task) => {
               setLinkedTask(task);
-              setActiveTab('TEMPLATES');
+              if (task.linkedTemplateId) {
+                const tpl = allTemplates.find((t) => t.id === task.linkedTemplateId);
+                if (tpl) {
+                  setWizardRequest({ mode: tpl.mode, template: tpl });
+                  return;
+                }
+              }
+              setActiveTab('CREATE');
+              setCreateSubView('TEMPLATES');
               showToast('Выберите шаблон — задача привязана');
             }}
             onOpenTaskInAi={(task) => {
               setLinkedTask(task);
-              setActiveTab('AI');
+              setActiveTab('CREATE');
+              setCreateSubView('AI');
             }}
             onAddCustomDate={(ev) => {
               const next = [ev, ...customDates];
@@ -885,9 +1696,43 @@ export function App() {
             subTab={materialsSubTab}
             onChangeSubTab={setMaterialsSubTab}
             guides={guides}
+            videoGuides={videoGuides}
             ideas={ideas}
             polls={polls}
             notes={notes}
+            completedLessonIds={completedLessonIds}
+            onOpenLessonStory={(lesson) => setActiveStoryLesson(lesson)}
+            onStartLessonTour={(lesson) => setActiveTourLesson(lesson)}
+            onOpenVideoGuide={(vg, initialSec) =>
+              setActiveVideoModal({ guide: vg, initialSec })
+            }
+            onSaveVideoGuide={(vg) => {
+              const exists = videoGuides.some((item) => item.id === vg.id);
+              const next = exists
+                ? videoGuides.map((item) => (item.id === vg.id ? vg : item))
+                : [vg, ...videoGuides];
+              setVideoGuides(next);
+              kvSet('video_guides', next);
+              sendCloudMutation('video_guides_replace', `Видеогайд: ${vg.title}`, {
+                action: 'video_guides_replace',
+                videoGuides: next,
+              });
+            }}
+            onDeleteVideoGuide={(vgId) => {
+              const next = videoGuides.filter((item) => item.id !== vgId);
+              const safeNext = next.length > 0 ? next : DEFAULT_VIDEO_GUIDES;
+              setVideoGuides(safeNext);
+              kvSet('video_guides', safeNext);
+              sendCloudMutation('video_guides_replace', 'Удаление видеогайда', {
+                action: 'video_guides_replace',
+                videoGuides: safeNext,
+              });
+              showToast('Видеогайд удалён');
+            }}
+            onOpenCalendar={() => {
+              setActiveTab('TASKS');
+              setTasksSubTab('CALENDAR');
+            }}
             onToggleGuideRead={(guideId) => {
               const next = guides.map((g) => {
                 if (g.id !== guideId) return g;
@@ -1050,16 +1895,23 @@ export function App() {
             }}
             onAddNote={(title, body, url) => {
               const next: PersonalNote[] = [
-                { id: `note_${Date.now()}`, title, body, url, createdAtMs: Date.now() },
+                {
+                  id: `note_${Date.now()}`,
+                  ownerProfileId: profile.profileId,
+                  title,
+                  body,
+                  url,
+                  createdAtMs: Date.now(),
+                },
                 ...notes,
               ];
               setNotes(next);
-              kvSet('personal_notes', next);
+              kvSet(scopedKey(profile.profileId, 'personal_notes'), next);
             }}
             onDeleteNote={(noteId) => {
               const next = notes.filter((n) => n.id !== noteId);
               setNotes(next);
-              kvSet('personal_notes', next);
+              kvSet(scopedKey(profile.profileId, 'personal_notes'), next);
             }}
             onOpenAccessModal={() => setShowAccessModal(true)}
             syncingCloud={syncingCloud}
@@ -1067,37 +1919,54 @@ export function App() {
             onShowToast={showToast}
           />
         )}
-      </main>
+            </main>
 
-      {/* Bottom 4-tab Navigation */}
-      <nav className="fixed bottom-0 inset-x-0 z-30 border-t border-[#232F36] bg-[#0E1417]/95 backdrop-blur pb-safe">
-        <div className="grid grid-cols-4 h-15">
-          {[
-            { id: 'TEMPLATES' as const, label: 'Шаблоны', icon: Layers },
-            { id: 'AI' as const, label: 'ИИ', icon: Sparkles },
-            { id: 'TASKS' as const, label: 'Задачи', icon: CheckSquare },
-            { id: 'MATERIALS' as const, label: 'Материалы', icon: BookOpen },
-          ].map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-1 transition ${
-                  active ? 'text-[#0BFF11]' : 'text-[#A7B5BC] hover:text-white'
-                }`}
-              >
-                <Icon className="w-5 h-5" />
-                <span className="text-[11px] font-bold leading-none">{item.label}</span>
-              </button>
-            );
-          })}
+            {/* Bottom 4-tab Navigation (Phone only — Tablets use Navigation Rail / Sidebar) */}
+            {viewport.isPhone && (
+              <nav className="fixed bottom-0 inset-x-0 z-30 border-t border-[#232F36] bg-[#0E1417]/95 backdrop-blur pb-[env(safe-area-inset-bottom)]">
+                <div className="grid grid-cols-4 h-16">
+                  {navItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-guide={item.guide}
+                        onClick={() => setActiveTab(item.id)}
+                        className={`flex flex-col items-center justify-center gap-1 transition ${
+                          active ? 'text-[#0BFF11]' : 'text-[#A7B5BC] hover:text-white'
+                        }`}
+                      >
+                        <Icon className="w-5 h-5" />
+                        <span className="text-[11px] font-bold leading-none">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </nav>
+            )}
+          </div>
         </div>
-      </nav>
+      )}
 
-      {/* Modals */}
+      {/* 3-Step Collage / Carousel Wizard (Stage 06) */}
+      {wizardRequest && (
+        <CollageWizardModal
+          mode={wizardRequest.mode}
+          initialTemplate={wizardRequest.template}
+          templates={allTemplates}
+          linkedTaskId={linkedTask?.id || null}
+          defaultExportFormat={settings.defaultExportFormat}
+          onOpenInEditor={(state) => {
+            setWizardRequest(null);
+            setEditorState({ ...state, ownerProfileId: profile.profileId });
+          }}
+          onClose={() => setWizardRequest(null)}
+          onShowToast={showToast}
+        />
+      )}
+
       {showProfileModal && (
         <ProfileModal
           profile={profile}
@@ -1115,9 +1984,11 @@ export function App() {
         />
       )}
 
+      {/* Notifications & Push Settings Modal */}
       {showNotifModal && (
         <NotificationsModal
           profile={profile}
+          settings={settings}
           announcements={announcements}
           syncQueue={syncQueue}
           syncingCloud={syncingCloud}
@@ -1152,15 +2023,27 @@ export function App() {
             setAnnouncements(next);
             kvSet('announcements', next);
           }}
+          onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+          onOpenTask={(taskId) => {
+            setFocusedTaskId(taskId);
+            setActiveTab('TASKS');
+            setTasksSubTab('FEED');
+          }}
+          onOpenRecoverPushLesson={() => {
+            const found = LESSONS_CATALOG.find((l) => l.id === 'recover_push');
+            if (found) setActiveStoryLesson(found);
+          }}
           onRetrySyncQueue={flushSyncQueue}
           onClearSyncQueue={async () => {
             for (const q of syncQueue) await removeSyncItem(q.id);
             setSyncQueue([]);
           }}
           onClose={() => setShowNotifModal(false)}
+          onShowToast={showToast}
         />
       )}
 
+      {/* Access & Bridge Modal */}
       {showAccessModal && (
         <AccessAndBridgeModal
           profile={profile}
@@ -1205,8 +2088,43 @@ export function App() {
         />
       )}
 
-      {toastMsg && (
-        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 rounded-xl border border-[#0BFF11] bg-[#0E1417] px-4 py-2 text-xs font-bold text-white shadow-2xl whitespace-nowrap max-w-[90vw] truncate">
+      {/* Interactive Live Tour & Story Guide Modals (Stages 16 & 17) */}
+      <GuideEngine
+        lesson={activeTourLesson}
+        onClose={() => setActiveTourLesson(null)}
+        onComplete={markLessonComplete}
+        onPrepareStep={handlePrepareGuideStep}
+      />
+
+      {activeStoryLesson && <StoryGuideModal
+        lesson={activeStoryLesson}
+        onClose={() => setActiveStoryLesson(null)}
+        onComplete={markLessonComplete}
+        onTryLive={(lesson) => setActiveTourLesson(lesson)}
+        onShowToast={showToast}
+      />}
+
+      {/* Dynamic VK Video Guide Theater Modal */}
+      {activeVideoModal && (
+        <VideoGuideModal
+          videoGuide={activeVideoModal.guide}
+          initialChapterSec={activeVideoModal.initialSec}
+          onClose={() => setActiveVideoModal(null)}
+          onOpenLinkedLesson={(lessonId: string) => {
+            setActiveVideoModal(null);
+            const found = LESSONS_CATALOG.find((l) => l.id === lessonId);
+            if (found) setActiveTourLesson(found);
+          }}
+          onShowToast={showToast}
+        />
+      )}
+
+      {toastMsg && !editorState && (
+        <div
+          className={`fixed left-1/2 -translate-x-1/2 z-50 rounded-xl border border-[#0BFF11] bg-[#0E1417] px-4 py-2 text-xs font-bold text-white shadow-2xl whitespace-nowrap max-w-[90vw] truncate ${
+            viewport.isPhone ? 'bottom-20' : 'bottom-5'
+          }`}
+        >
           {toastMsg}
         </div>
       )}

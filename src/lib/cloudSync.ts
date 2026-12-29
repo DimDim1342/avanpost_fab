@@ -31,6 +31,7 @@ export interface CloudManifest {
 export const ROSTER_URL = import.meta.env.VITE_ROSTER_URL || DEFAULT_ROSTER_URL;
 
 interface CloudResponse {
+  'video_guides.json'?: import('../types').VideoGuideItem[];
   ok: boolean;
   templateIds?: string[] | null;
   template?: CollageTemplate;
@@ -64,6 +65,9 @@ export async function postGasAction(profile: UserProfile, body: Record<string, u
     if (!response.ok) return { ok: false, retry: true, error: 'Ошибка связи со Штабом' };
     const data = await response.json();
     if (typeof data?.ok !== 'boolean') throw Error();
+    if (data.error === 'Неизвестная операция' && ['task_review_update', 'video_guides_replace'].includes(String(body.action))) {
+      return { ok: false, error: 'Для этой функции Штабу нужно обновить скрипт до версии 4' };
+    }
     return data;
   } catch {
     return { ok: false, retry: true, error: 'Штаб не подтвердил запрос. Проверьте соединение.' };
@@ -83,6 +87,7 @@ export async function fetchAllCloudData(profile: UserProfile) {
     tasks: normalizeTasksList(data['tasks.json']),
     songs: Array.isArray(data['songs.json']) ? data['songs.json'] : null,
     guides: Array.isArray(data['guides.json']) ? data['guides.json'] : null,
+    videoGuides: Array.isArray(data['video_guides.json']) ? data['video_guides.json'] : null,
     ideas: Array.isArray(data['ideas.json']) ? data['ideas.json'] : null,
     polls: Array.isArray(data['polls.json']) ? data['polls.json'] : null,
   };
@@ -152,12 +157,19 @@ function normalizeTasksList(raw: unknown): SquadTask[] | null {
     else if (rawStatus === 'IN_PROGRESS' || obj.status === 'В работе') status = 'В работе';
     else if (rawStatus === 'RELEASED' || rawStatus === 'DONE' || obj.status === 'Выпущено' || obj.status === 'Готово') status = 'Готово';
 
+    const rawReview = String(obj.reviewStatus || '').toUpperCase();
+    let reviewStatus: SquadTask['reviewStatus'] = 'NONE';
+    if (rawReview === 'PENDING_REVIEW') reviewStatus = 'PENDING_REVIEW';
+    else if (rawReview === 'CHANGES_REQUESTED') reviewStatus = 'CHANGES_REQUESTED';
+    else if (rawReview === 'APPROVED') reviewStatus = 'APPROVED';
     list.push({
       id: String(obj.id || `task_${Date.now()}`),
       title: String(obj.title || 'Задача'),
       description: String(obj.description || ''),
       dueDateLabel: String(obj.dueDateLabel || ''),
       dueTimestampMs: Number(obj.dueTimestampMs) || undefined,
+      deadlineVersion: Number(obj.deadlineVersion) || 1,
+      hasExactTime: Boolean(obj.hasExactTime),
       origin: obj.origin === 'CALENDAR' || obj.origin === 'IDEA' ? obj.origin : 'STAFF',
       calendarEventId: typeof obj.calendarEventId === 'string' ? obj.calendarEventId : undefined,
       linkedTemplateId: typeof obj.linkedTemplateId === 'string' ? obj.linkedTemplateId : undefined,
@@ -167,6 +179,14 @@ function normalizeTasksList(raw: unknown): SquadTask[] | null {
       assigneeProfileId: String(obj.assigneeProfileId || obj.assigneeDeviceId || ''),
       createdBy: String(obj.createdByNickname || obj.createdBy || 'Штаб'),
       vkPostUrl: typeof obj.vkPostUrl === 'string' ? obj.vkPostUrl : undefined,
+      reviewStatus,
+      submissionVersion: Number(obj.submissionVersion) || undefined,
+      submissionComment: typeof obj.submissionComment === 'string' ? obj.submissionComment : undefined,
+      submittedByProfileId: typeof obj.submittedByProfileId === 'string' ? obj.submittedByProfileId : undefined,
+      submittedAtMs: Number(obj.submittedAtMs) || undefined,
+      reviewerComment: typeof obj.reviewerComment === 'string' ? obj.reviewerComment : undefined,
+      reviewedByNickname: typeof obj.reviewedByNickname === 'string' ? obj.reviewedByNickname : undefined,
+      reviewedAtMs: Number(obj.reviewedAtMs) || undefined,
       createdAtMs: Number(obj.createdAtMs) || Number(obj.updatedAtMillis) || Date.now(),
       updatedAtMs: Number(obj.updatedAtMs) || Number(obj.updatedAtMillis) || Date.now(),
     });

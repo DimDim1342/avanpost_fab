@@ -1,0 +1,75 @@
+import { useEffect, useState } from 'react';
+
+export type ViewportMode = 'phone' | 'tabletPortrait' | 'tabletLandscape';
+
+export interface ViewportMetrics {
+  width: number;
+  height: number;
+  mode: ViewportMode;
+  isPhone: boolean;
+  isTabletPortrait: boolean;
+  isTabletOrDesktop: boolean;
+  isWide: boolean;
+}
+
+function classifyWidth(width: number, height: number): ViewportMetrics {
+  const safeW = width || 390;
+  const safeH = height || 844;
+  const mode: ViewportMode =
+    safeW >= 960 ? 'tabletLandscape' : safeW >= 640 ? 'tabletPortrait' : 'phone';
+  return {
+    width: safeW,
+    height: safeH,
+    mode,
+    isPhone: mode === 'phone',
+    isTabletPortrait: mode === 'tabletPortrait',
+    isTabletOrDesktop: mode !== 'phone',
+    isWide: mode === 'tabletLandscape',
+  };
+}
+
+/**
+ * Measures the actual mounted container (so phone/tablet frames inside AI Studio
+ * preview adapt just like real phones, portrait iPads, and landscape tablets).
+ */
+export function useViewportMode(containerRef: React.RefObject<HTMLElement | null>): ViewportMetrics {
+  const [metrics, setMetrics] = useState<ViewportMetrics>(() => {
+    if (typeof window === 'undefined') return classifyWidth(390, 844);
+    return classifyWidth(window.innerWidth, window.innerHeight);
+  });
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const update = (w: number, h: number) => {
+      const next = classifyWidth(Math.round(w), Math.round(h));
+      setMetrics((prev) =>
+        prev.mode === next.mode &&
+        Math.abs(prev.width - next.width) < 12 &&
+        Math.abs(prev.height - next.height) < 12
+          ? prev
+          : next
+      );
+    };
+
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0) update(rect.width, rect.height);
+
+    if (typeof ResizeObserver === 'undefined') {
+      const onResize = () => update(window.innerWidth, window.innerHeight);
+      window.addEventListener('resize', onResize);
+      return () => window.removeEventListener('resize', onResize);
+    }
+
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        update(entry.contentRect.width, entry.contentRect.height);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [containerRef]);
+
+  return metrics;
+}

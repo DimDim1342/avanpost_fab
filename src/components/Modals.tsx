@@ -1,7 +1,8 @@
 import { postGasAction } from '../lib/cloudSync';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BellRing,
   Bell,
   BellOff,
   Check,
@@ -25,8 +26,17 @@ import {
 } from '../data/avanpostData';
 import { compressAvatarFile, hashPin } from '../lib/crypto';
 import { safeExternalUrl } from '../lib/safeUrl';
-import { PWAInstallCard } from '../hooks/usePWA';
 import {
+  PWAInstallCard,
+  PushClientState,
+  getPushClientState,
+  sendTestPushToDevice,
+  subscribeDeviceToPush,
+  unsubscribeDeviceFromPush,
+  updatePushCategoriesOnServer,
+} from '../hooks/usePWA';
+import {
+  PushCategoryPreferences,
   AppSettings,
   RosterMember,
   SquadAnnouncement,
@@ -353,42 +363,133 @@ export function ProfileModal({
   );
 }
 
+const DEFAULT_PUSH_CATS: PushCategoryPreferences = {
+  assigned: true,
+  deadlineChanged: true,
+  due24h: true,
+  due2h: false,
+  reviewUpdates: true,
+  freeTasks: false,
+  officialTemplates: false,
+};
+
+const PUSH_CATEGORY_ITEMS: Array<{
+  key: keyof PushCategoryPreferences;
+  label: string;
+  hint: string;
+}> = [
+  { key: 'assigned', label: 'Назначена новая задача', hint: 'Когда штаб передал задачу лично вам' },
+  { key: 'deadlineChanged', label: 'Изменился срок задачи', hint: 'Если обновили дедлайн по вашей задаче' },
+  { key: 'due24h', label: 'Напоминание за 24 часа', hint: 'Для задач с точным временем (МСК)' },
+  { key: 'due2h', label: 'Срочное напоминание за 2 часа', hint: 'Когда остаётся 2 часа до сдачи' },
+  { key: 'reviewUpdates', label: 'Статус проверки работ', hint: 'Принята или возвращена на доработку' },
+  { key: 'freeTasks', label: 'Появились свободные задачи', hint: 'Общие уведомления о новых задачах в ленте' },
+  { key: 'officialTemplates', label: 'Новые официальные шаблоны', hint: 'Когда Штаб добавил новый шаблон' },
+];
+
 export function NotificationsModal({
   profile,
+  settings,
   announcements,
   syncQueue,
   syncingCloud,
   onRefreshCloud,
   onPublishAnnouncement,
   onMarkAllRead,
+  onUpdateSettings,
+  onOpenTask,
+  onOpenRecoverPushLesson,
   onRetrySyncQueue,
   onClearSyncQueue,
   onClose,
+  onShowToast,
 }: {
   profile: UserProfile;
+  settings: AppSettings;
   announcements: SquadAnnouncement[];
   syncQueue: SyncQueueItem[];
   syncingCloud: boolean;
   onRefreshCloud: () => void;
   onPublishAnnouncement: (title: string, body: string, actionUrl?: string) => void;
   onMarkAllRead: () => void;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onOpenTask?: (taskId: string) => void;
+  onOpenRecoverPushLesson?: () => void;
   onRetrySyncQueue: () => void;
   onClearSyncQueue: () => void;
   onClose: () => void;
+  onShowToast: (msg: string) => void;
 }) {
-  const notifSupported = typeof Notification !== 'undefined';
-  const [permState, setPermState] = useState<NotificationPermission>(
-    notifSupported ? Notification.permission : 'denied'
-  );
+  const [pushState, setPushState] = useState<PushClientState>({
+    status: 'default',
+    serverConnected: false,
+    devicesCount: 0,
+  });
+  const [pushBusy, setPushBusy] = useState(false);
   const [showComposer, setShowComposer] = useState(false);
   const [annTitle, setAnnTitle] = useState('');
   const [annBody, setAnnBody] = useState('');
   const [annUrl, setAnnUrl] = useState('');
 
-  const requestNotifPermission = async () => {
-    if (!notifSupported) return;
-    const res = await Notification.requestPermission();
-    setPermState(res);
+  const categories = settings.pushCategories || DEFAULT_PUSH_CATS;
+
+  useEffect(() => {
+    getPushClientState(profile.profileId).then(setPushState);
+  }, [profile.profileId]);
+
+  const handleEnablePush = async () => {
+    setPushBusy(true);
+    try {
+      const res = await subscribeDeviceToPush({
+        profileId: profile.profileId,
+        deviceLabel: `${profile.nickname || 'Телефон'}`,
+        categories,
+      });
+      if (!res.ok) {
+        onShowToast(res.error || 'Не удалось включить уведомления');
+      } else {
+        onUpdateSettings({ notificationsEnabled: true });
+        onShowToast('Уведомления на этом устройстве включены');
+      }
+      setPushState(await getPushClientState(profile.profileId));
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleDisablePush = async () => {
+    setPushBusy(true);
+    try {
+      await unsubscribeDeviceFromPush(profile.profileId);
+      setPushState(await getPushClientState(profile.profileId));
+      onShowToast('Уведомления на этом устройстве отключены');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleTestPush = async () => {
+    setPushBusy(true);
+    try {
+      const res = await sendTestPushToDevice(profile.profileId);
+      if (res.ok) {
+        onShowToast('Тестовое уведомление отправлено');
+      } else {
+        onShowToast(res.error || 'Не удалось отправить тестовое уведомление');
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const toggleCategory = async (key: keyof PushCategoryPreferences) => {
+    const nextCats = { ...categories, [key]: !categories[key] };
+    onUpdateSettings({ pushCategories: nextCats });
+    await updatePushCategoriesOnServer({
+      profileId: profile.profileId,
+      deviceLabel: profile.nickname || 'Телефон',
+      categories: nextCats,
+    });
   };
 
   const handleBroadcast = (e: React.FormEvent) => {
@@ -402,12 +503,12 @@ export function NotificationsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="w-full max-w-md max-h-[88dvh] overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-4">
+    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end @md:items-center justify-center p-0 @md:p-4">
+      <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-t-3xl @md:rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Bell className="w-4 h-4 text-[#0BFF11]" />
-            <h3 className="text-base font-extrabold text-white">Уведомления и объявления</h3>
+            <h3 className="text-base font-extrabold text-white">Уведомления и события</h3>
           </div>
           <div className="flex items-center gap-1.5">
             <button
@@ -426,6 +527,116 @@ export function NotificationsModal({
             >
               <X className="w-4 h-4" />
             </button>
+          </div>
+        </div>
+
+        {/* Stages 13B, 14, 15: Web Push Control Block */}
+        <div className="rounded-xl border border-[#232F36] bg-[#151D22] p-3.5 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-xs font-extrabold text-white">Push-уведомления на телефоне</p>
+              <p className="text-[11px] text-[#A7B5BC] mt-0.5">
+                {pushState.status === 'subscribed'
+                  ? `Подключено · устройств: ${Math.max(1, pushState.devicesCount)}`
+                  : pushState.status === 'ios_install_required'
+                  ? 'На iPhone сначала добавьте АВАНПОСТ на экран «Домой»'
+                  : pushState.status === 'denied'
+                  ? 'Доступ запрещён в настройках браузера'
+                  : pushState.status === 'unsupported'
+                  ? 'Не поддерживается в этом браузере'
+                  : 'Отключены — включите, чтобы не пропустить задачи и дедлайны'}
+              </p>
+            </div>
+            <span
+              className={`w-2.5 h-2.5 rounded-full shrink-0 mt-1 ${
+                pushState.status === 'subscribed'
+                  ? 'bg-[#0BFF11]'
+                  : pushState.status === 'denied'
+                  ? 'bg-[#FF009D]'
+                  : 'bg-[#A7B5BC]'
+              }`}
+            />
+          </div>
+
+          {pushState.status === 'denied' && (
+            <div className="rounded-lg border border-[#FF009D]/60 bg-[#0E1417] p-2.5 space-y-2">
+              <div className="flex items-start gap-2 text-xs text-[#A7B5BC]">
+                <BellOff className="w-4 h-4 text-[#FF009D] shrink-0 mt-0.5" />
+                <span>Нажмите значок замка/настроек рядом с адресом сайта → Уведомления → Разрешить.</span>
+              </div>
+              {onOpenRecoverPushLesson && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenRecoverPushLesson();
+                  }}
+                  className="text-[11px] font-bold text-[#0BFF11]"
+                >
+                  Показать инструкцию восстановления →
+                </button>
+              )}
+            </div>
+          )}
+
+          {pushState.status !== 'unsupported' &&
+            pushState.status !== 'ios_install_required' &&
+            pushState.status !== 'denied' && (
+              <div className="flex flex-wrap gap-2">
+                {pushState.status !== 'subscribed' ? (
+                  <button
+                    type="button"
+                    disabled={pushBusy}
+                    onClick={handleEnablePush}
+                    className="flex-1 min-h-[42px] rounded-xl bg-[#0BFF11] px-3 py-2 text-xs font-extrabold text-[#070B0D] disabled:opacity-50"
+                  >
+                    {pushBusy ? 'Подключение...' : 'Включить уведомления'}
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={pushBusy}
+                      onClick={handleTestPush}
+                      className="flex-1 min-h-[40px] rounded-xl bg-[#0BFF11] px-3 py-2 text-xs font-extrabold text-[#070B0D] disabled:opacity-50"
+                    >
+                      Проверить доставку
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pushBusy}
+                      onClick={handleDisablePush}
+                      className="min-h-[40px] rounded-xl border border-[#232F36] bg-[#0E1417] px-3 py-2 text-xs font-bold text-[#A7B5BC]"
+                    >
+                      Отключить
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+          {/* 7 Categories (Stage 15) */}
+          <div className="border-t border-[#232F36] pt-2.5 space-y-2">
+            <p className="text-[11px] font-bold text-[#A7B5BC]">О чём присылать уведомления:</p>
+            <div className="space-y-1.5">
+              {PUSH_CATEGORY_ITEMS.map((item) => (
+                <label
+                  key={item.key}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-[#0E1417] px-2.5 py-2 cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-white truncate">{item.label}</p>
+                    <p className="text-[11px] text-[#A7B5BC] truncate">{item.hint}</p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(categories[item.key])}
+                    onChange={() => toggleCategory(item.key)}
+                    className="w-4 h-4 accent-[#0BFF11] shrink-0"
+                  />
+                </label>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -481,42 +692,15 @@ export function NotificationsModal({
           </div>
         )}
 
-        {notifSupported && permState === 'denied' && (
-          <div className="rounded-xl border border-[#FF009D] bg-[#151D22] p-3 flex items-start gap-2.5">
-            <BellOff className="w-4 h-4 text-[#FF009D] shrink-0 mt-0.5" />
-            <p className="text-xs text-[#A7B5BC]">
-              <strong className="text-white">Уведомления отключены в браузере.</strong> Разрешите их в настройках сайта/телефона, чтобы не пропускать дедлайны задач.
-            </p>
-          </div>
-        )}
-
-        {notifSupported && permState === 'default' && (
-          <button
-            type="button"
-            onClick={requestNotifPermission}
-            className="w-full rounded-xl border border-[#01A824] bg-[#151D22] py-2.5 text-xs font-bold text-[#0BFF11]"
-          >
-            Включить push-уведомления о дедлайнах
-          </button>
-        )}
-
         {syncQueue.length > 0 && (
           <div className="rounded-xl border border-[#232F36] bg-[#151D22] p-3 space-y-2">
             <div className="flex items-center justify-between">
-              <p className="text-xs font-bold text-white">Очередь офлайн-отправки ({syncQueue.length})</p>
+              <p className="text-xs font-bold text-white">Очередь отправки ({syncQueue.length})</p>
               <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={onRetrySyncQueue}
-                  className="text-[11px] font-bold text-[#0BFF11]"
-                >
+                <button type="button" onClick={onRetrySyncQueue} className="text-[11px] font-bold text-[#0BFF11]">
                   Отправить сейчас
                 </button>
-                <button
-                  type="button"
-                  onClick={onClearSyncQueue}
-                  className="text-[11px] font-bold text-[#FF009D]"
-                >
+                <button type="button" onClick={onClearSyncQueue} className="text-[11px] font-bold text-[#FF009D]">
                   Очистить
                 </button>
               </div>
@@ -546,38 +730,50 @@ export function NotificationsModal({
           </div>
 
           {announcements.length === 0 ? (
-            <p className="text-xs text-[#A7B5BC] text-center py-6">Новых оповещений пока нет.</p>
+            <p className="text-xs text-[#A7B5BC] text-center py-4">Новых оповещений пока нет.</p>
           ) : (
             announcements.map((a) => (
               <div
                 key={a.id}
                 className={`rounded-xl border p-3 space-y-1 ${
-                  a.readByMe
-                    ? 'border-[#232F36] bg-[#151D22]/60'
-                    : 'border-[#01A824] bg-[#151D22]'
+                  a.readByMe ? 'border-[#232F36] bg-[#151D22]/60' : 'border-[#01A824] bg-[#151D22]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[10px] font-bold uppercase text-[#0BFF11]">
+                  <span className="text-[11px] font-bold uppercase text-[#0BFF11]">
                     {a.kind === 'DEADLINE' ? 'Дедлайн' : a.kind === 'PRESS' ? 'Пресс-центр' : 'Система'}
                   </span>
-                  <span className="text-[10px] text-[#A7B5BC]">
+                  <span className="text-[11px] text-[#A7B5BC]">
                     {new Date(a.createdAtMs).toLocaleDateString('ru-RU')}
                   </span>
                 </div>
                 <p className="text-xs font-extrabold text-white">{a.title}</p>
                 <p className="text-xs text-[#A7B5BC] leading-relaxed">{a.body}</p>
-                {safeExternalUrl(a.actionUrl) && (
-                  <a
-                    href={safeExternalUrl(a.actionUrl)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 pt-1 text-[11px] font-bold text-[#0BFF11]"
-                  >
-                    <span>Открыть ссылку</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
+                <div className="flex flex-wrap gap-3 pt-1">
+                  {a.taskId && onOpenTask && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenTask(a.taskId!);
+                      }}
+                      className="text-[11px] font-bold text-[#0BFF11]"
+                    >
+                      Открыть задачу →
+                    </button>
+                  )}
+                  {a.actionUrl && (
+                    <a
+                      href={a.actionUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0BFF11]"
+                    >
+                      <span>Открыть ссылку</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
               </div>
             ))
           )}

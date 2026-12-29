@@ -1,16 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   Check,
   Copy,
   ExternalLink,
-  Eye,
-  EyeOff,
   HelpCircle,
+  History,
   ImagePlus,
-  KeyRound,
+  Layers,
   Music,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Scissors,
   Send,
   Settings,
   Sparkles,
@@ -23,17 +26,7 @@ import {
   buildCombinedPromptRequest,
 } from '../data/avanpostData';
 import { fileToDataUrl } from '../lib/canvasEditor';
-import { safeExternalUrl } from '../lib/safeUrl';
 import { AiChatMessage, AiProviderId, AppSettings, SquadSong, UserProfile } from '../types';
-
-const POST_TYPES = [
-  'Мероприятие / выезд',
-  'День рождения бойца',
-  'Целина / стройка',
-  'Спорт / конкурс / победа',
-  'Пост-объявление / набор',
-  'Спевка / гитара / традиция',
-];
 
 const CUSTOM_API_KEYS_STORAGE_KEY = 'avanpost_custom_api_keys_v1';
 
@@ -75,6 +68,48 @@ function persistCustomApiKeys(keys: CustomApiKeysMap): void {
   }
 }
 
+const POST_TYPES = [
+  'Мероприятие / выезд',
+  'День рождения бойца',
+  'Целина / стройка',
+  'Спорт / конкурс / победа',
+  'Пост-объявление / набор',
+  'Спевка / гитара / традиция',
+];
+
+const TONE_OPTIONS = [
+  { id: 'ЖИВО', label: 'Живо', prompt: 'Тёплый, живой студенческий тон ССО без канцелярита' },
+  { id: 'ОФИЦИАЛЬНО', label: 'Официально', prompt: 'Уверенный, структурный и аккуратный официальный тон' },
+  { id: 'ЮМОР', label: 'С юмором', prompt: 'Лёгкий добрый отрядный юмор и бодрая подача' },
+] as const;
+
+const QUICK_PRESETS = [
+  {
+    id: 'improve',
+    label: 'Улучшить текст',
+    hint: 'Убрать штампы и сделать живее',
+    prompt: 'Улучши этот черновик поста, сделай его живым и структурированным:\n\n',
+  },
+  {
+    id: 'ideas',
+    label: 'Придумать идеи',
+    hint: 'Темы рубрик и постов на неделю',
+    prompt: 'Предложи 5 свежих идей постов для ССО «Авангард» на эту неделю с короткими тезисами.',
+  },
+  {
+    id: 'bday',
+    label: 'Поздравить бойца',
+    hint: 'Тёплое поздравление с днём рождения',
+    prompt: 'Напиши тёплое поздравление с днём рождения бойцу нашего отряда.',
+  },
+  {
+    id: 'reel',
+    label: 'Сценарий ролика',
+    hint: 'Раскадровка для VK Клипа 25–35 с',
+    prompt: 'Напиши короткий сценарий для VK Клипа на 25–35 секунд с раскадровкой.',
+  },
+];
+
 interface ProviderStatusMap {
   gemini: boolean;
   groq: boolean;
@@ -99,11 +134,11 @@ const AI_PROVIDER_GUIDE: Array<{
     envName: 'GEMINI_API_KEY',
     url: 'https://aistudio.google.com/apikey',
     pros: 'Отлично понимает русский язык, живой стиль отряда и точно разбирает детали на прикреплённых фото.',
-    cons: 'В РФ чаще всего требует VPN при создании ключа и на личном устройстве; на бесплатном тарифе есть лимит запросов в минуту.',
+    cons: 'В РФ чаще всего требует VPN при создании ключа; на бесплатном тарифе есть лимит запросов в минуту.',
     steps: [
       'Откройте Google AI Studio (aistudio.google.com/apikey) под Google-аккаунтом.',
-      'Нажмите «Create API key» → выберите любой проект → скопируйте ключ.',
-      'Админ добавляет этот ключ на сервер в Settings → Secrets (или .env) как GEMINI_API_KEY.',
+      'Нажмите «Create API key» → выберите проект → скопируйте ключ.',
+      'Админ добавляет ключ на сервер в Settings → Secrets (или .env) как GEMINI_API_KEY.',
     ],
   },
   {
@@ -112,10 +147,10 @@ const AI_PROVIDER_GUIDE: Array<{
     badge: 'Самый быстрый',
     envName: 'GROQ_API_KEY',
     url: 'https://console.groq.com/keys',
-    pros: 'Отвечает за 0.5–1 секунду, щедрый бесплатный лимит (сотни/тысячи запросов в день без привязки карты).',
-    cons: 'Англоцентричные модели — текст чуть суше, чем у Gemini; для входа в консоль часто нужен VPN.',
+    pros: 'Отвечает за 0.5–1 секунду, щедрый бесплатный лимит без привязки карты.',
+    cons: 'Текст чуть суше, чем у Gemini; для входа в консоль часто нужен VPN.',
     steps: [
-      'Зарегистрируйтесь на console.groq.com (через Google или GitHub).',
+      'Зарегистрируйтесь на console.groq.com.',
       'Перейдите в «API Keys» → «Create API Key».',
       'Админ добавляет ключ на сервер как GROQ_API_KEY.',
     ],
@@ -126,8 +161,8 @@ const AI_PROVIDER_GUIDE: Array<{
     badge: 'Много бесплатных моделей',
     envName: 'OPENROUTER_API_KEY',
     url: 'https://openrouter.ai/keys',
-    pros: 'Один ключ даёт доступ сразу к Gemma 3, Llama 3.3 и Qwen с пометкой :free — не нужна банковская карта.',
-    cons: 'Бесплатный лимит (~50–200 запросов/день), вечером бесплатные модели иногда отвечают медленнее из-за очереди.',
+    pros: 'Один ключ даёт доступ сразу к Gemma 3, Llama 3.3 и Qwen с пометкой :free.',
+    cons: 'Бесплатный лимит (~50–200 запросов/день), вечером бесплатные модели иногда отвечают медленнее.',
     steps: [
       'Зайдите на openrouter.ai и войдите через Google/GitHub.',
       'В разделе «Keys» создайте новый ключ (без пополнения баланса).',
@@ -141,9 +176,9 @@ const AI_PROVIDER_GUIDE: Array<{
     envName: 'MISTRAL_API_KEY',
     url: 'https://console.mistral.ai/api-keys',
     pros: 'Хороший грамотный русский язык, поддерживает фото (Pixtral) и часто работает напрямую без VPN.',
-    cons: 'Бесплатный тариф «Experiment» просит подтверждение номера телефона и имеет более строгий лимит запросов в секунду.',
+    cons: 'Бесплатный тариф просит подтверждение телефона и имеет лимит запросов в секунду.',
     steps: [
-      'Создайте аккаунт на console.mistral.ai и выберите бесплатный план «Experiment».',
+      'Создайте аккаунт на console.mistral.ai и выберите бесплатный план.',
       'В разделе «API keys» нажмите «Create new key».',
       'Админ добавляет ключ на сервер как MISTRAL_API_KEY.',
     ],
@@ -159,12 +194,14 @@ export function AiChatScreen({
   linkedTaskTitle,
   linkedTaskPrompt,
   pendingImageDataUrl,
+  hasActiveDraft = false,
   onClearLinkedTask,
   onClearPendingImage,
   onUpdateSettings,
   onAddMessage,
   onClearMessages,
   onUpdateSongs,
+  onApplyTextToCollage,
   syncingCloud,
   onRefreshCloud,
   onShowToast,
@@ -177,29 +214,43 @@ export function AiChatScreen({
   linkedTaskTitle?: string;
   linkedTaskPrompt?: string;
   pendingImageDataUrl?: string | null;
+  hasActiveDraft?: boolean;
   onClearLinkedTask: () => void;
   onClearPendingImage: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onAddMessage: (msg: AiChatMessage) => void;
   onClearMessages: () => void;
   onUpdateSongs: (nextSongs: SquadSong[]) => void;
+  onApplyTextToCollage?: (text: string, target: 'CURRENT' | 'NEW') => void;
   syncingCloud: boolean;
   onRefreshCloud: () => void;
   onShowToast: (msg: string) => void;
 }) {
-  const [subMode, setSubMode] = useState<'CHAT' | 'BUILDER'>('CHAT');
-  const [promptInput, setPromptInput] = useState(linkedTaskPrompt || '');
+  // Stage 08 clean flow: HUB (presets + free question) | BUILDER (structured post form) | CHAT | HISTORY
+  const [subMode, setSubMode] = useState<'HUB' | 'BUILDER' | 'CHAT' | 'HISTORY'>(() =>
+    messages.length > 0 ? 'CHAT' : 'HUB'
+  );
+  const [promptInput, setPromptInput] = useState('');
   const [sending, setSending] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [failedRequest, setFailedRequest] = useState<{
+    text: string;
+    img?: string | null;
+    reason: string;
+  } | null>(null);
+  const [collageTargetText, setCollageTargetText] = useState<string | null>(null);
 
   // Builder fields
   const [postType, setPostType] = useState(POST_TYPES[0]);
-  const [whatHappened, setWhatHappened] = useState(linkedTaskTitle || '');
+  const [toneId, setToneId] = useState<(typeof TONE_OPTIONS)[number]['id']>('ЖИВО');
+  const [whatHappened, setWhatHappened] = useState('');
   const [whoParticipated, setWhoParticipated] = useState('');
-  const [detailsOrResult, setDetailsOrResult] = useState(linkedTaskPrompt || '');
+  const [detailsOrResult, setDetailsOrResult] = useState('');
 
-  // Modals
+  // Modals & settings sub-tab (to avoid single giant wall of settings)
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [customApiKeys, setCustomApiKeys] = useState(loadCustomApiKeys);
+  const [settingsTab, setSettingsTab] = useState<'MODEL' | 'SONGS'>('MODEL');
   const [showChatGptModal, setShowChatGptModal] = useState(false);
   const [showAiGuideModal, setShowAiGuideModal] = useState(false);
   const [attachedPhoto, setAttachedPhoto] = useState<string | null>(pendingImageDataUrl || null);
@@ -209,34 +260,6 @@ export function AiChatScreen({
     openrouter: false,
     mistral: false,
   });
-  const [customApiKeys, setCustomApiKeys] = useState<CustomApiKeysMap>(() => loadCustomApiKeys());
-  const [keyInputProvider, setKeyInputProvider] = useState<CustomApiKeyProvider>('gemini');
-  const [showCustomApiKey, setShowCustomApiKey] = useState(false);
-
-  const activeKeyProvider: CustomApiKeyProvider =
-    settings.aiProvider && settings.aiProvider !== 'auto'
-      ? settings.aiProvider
-      : keyInputProvider;
-
-  const updateCustomApiKey = (provider: CustomApiKeyProvider, value: string) => {
-    setCustomApiKeys((prev) => {
-      const next: CustomApiKeysMap = { ...prev };
-      if (value.trim()) next[provider] = value;
-      else delete next[provider];
-      persistCustomApiKeys(next);
-      return next;
-    });
-  };
-
-  const clearCustomApiKey = (provider: CustomApiKeyProvider) => {
-    setCustomApiKeys((prev) => {
-      const next: CustomApiKeysMap = { ...prev };
-      delete next[provider];
-      persistCustomApiKeys(next);
-      return next;
-    });
-    onShowToast('Личный API-ключ удалён');
-  };
 
   // Songs editor state inside Settings gear modal
   const [newSongArtist, setNewSongArtist] = useState('');
@@ -283,9 +306,26 @@ export function AiChatScreen({
     return `${base}${guardLine}\n\nБАЗА ОТРЯДНЫХ ПЕСЕН (выбери 2 подходящие по смыслу):\n${squadSongs}\n\nПРОВЕРЕННЫЕ ВНЕШНИЕ ПРИМЕРЫ (подбери 3 реальные чистые песни под смысл поста):\n${cleanExternal}`;
   }, [settings.customTrainingContext, settings.topicGuardEnabled, songs]);
 
-  const sendToGemini = async (userText: string, imgData?: string | null) => {
+  const applyLinkedTaskToForm = () => {
+    if (linkedTaskTitle && !whatHappened.trim()) {
+      setWhatHappened(linkedTaskTitle);
+    }
+    if (linkedTaskPrompt) {
+      setDetailsOrResult((prev) =>
+        prev.trim() ? `${prev.trim()}\n${linkedTaskPrompt}` : linkedTaskPrompt
+      );
+      setPromptInput((prev) => (prev.trim() ? prev : linkedTaskPrompt));
+    }
+    setSubMode('BUILDER');
+    onShowToast('Тезисы задачи подставлены');
+  };
+
+  const sendToAi = async (userText: string, imgData?: string | null, clearDrafts = true) => {
     const cleanPrompt = userText.trim();
     if (!cleanPrompt && !imgData) return;
+
+    const prevPromptInput = promptInput;
+    setFailedRequest(null);
 
     const userMsg: AiChatMessage = {
       id: `u_${Date.now()}`,
@@ -297,25 +337,26 @@ export function AiChatScreen({
       createdAtMs: Date.now(),
     };
     onAddMessage(userMsg);
-    setPromptInput('');
-    setAttachedPhoto(null);
-    onClearPendingImage();
+    if (clearDrafts) {
+      setPromptInput('');
+      setAttachedPhoto(null);
+      onClearPendingImage();
+    }
     setSubMode('CHAT');
     setSending(true);
 
     try {
-      const nonEmptyUserKeys: CustomApiKeysMap = {};
-      for (const p of ['gemini', 'groq', 'openrouter', 'mistral'] as const) {
-        const val = customApiKeys[p]?.trim();
-        if (val) nonEmptyUserKeys[p] = val;
-      }
-
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 35000);
       const resp = await fetch('/api/ai/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           actorId: profile.profileId,
           session: profile.session,
+          userApiKeys: customApiKeys,
+
           prompt: cleanPrompt || 'Напиши пост по прикреплённому изображению в стиле ССО «Авангард».',
           history: messages.slice(-6).map((m) => ({
             role: m.role,
@@ -325,20 +366,15 @@ export function AiChatScreen({
           model: settings.geminiModel,
           provider: settings.aiProvider || 'auto',
           imageDataUrl: imgData || '',
-          ...(Object.keys(nonEmptyUserKeys).length > 0 ? { userApiKeys: nonEmptyUserKeys } : {}),
         }),
       });
+      clearTimeout(timeout);
       const json = await resp.json();
       if (!resp.ok) {
-        onShowToast(json.error || 'Ошибка нейросети');
-        onAddMessage({
-          id: `err_${Date.now()}`,
-          role: 'assistant',
-          postText: json.error || 'Не удалось получить ответ от сервера ИИ.',
-          tracksText: '',
-          rawText: json.error || 'Ошибка',
-          createdAtMs: Date.now(),
-        });
+        const errMsg = json.error || 'Не удалось получить ответ от сервера ИИ.';
+        setFailedRequest({ text: cleanPrompt, img: imgData, reason: errMsg });
+        if (clearDrafts && prevPromptInput) setPromptInput(prevPromptInput);
+        onShowToast(errMsg);
         return;
       }
 
@@ -351,6 +387,9 @@ export function AiChatScreen({
         createdAtMs: Date.now(),
       });
     } catch {
+      const errMsg = 'Превышено время ожидания или нет связи с сервером ИИ. Черновик сохранён.';
+      setFailedRequest({ text: cleanPrompt, img: imgData, reason: errMsg });
+      if (clearDrafts && prevPromptInput) setPromptInput(prevPromptInput);
       onShowToast('Нет связи с сервером ИИ');
     } finally {
       setSending(false);
@@ -382,12 +421,7 @@ export function AiChatScreen({
     } catch {
       // Ignore clipboard restriction
     }
-    const safeTargetUrl = safeExternalUrl(targetUrl);
-    if (safeTargetUrl) {
-      window.open(safeTargetUrl, '_blank', 'noopener,noreferrer');
-    } else {
-      onShowToast('Некорректная ссылка: открытие заблокировано');
-    }
+    window.open(targetUrl, '_blank', 'noopener,noreferrer');
     setShowChatGptModal(false);
   };
 
@@ -413,54 +447,62 @@ export function AiChatScreen({
     onShowToast('Песня добавлена в базу');
   };
 
+  const handleOpenCollageWithPost = (postText: string) => {
+    if (!onApplyTextToCollage) return;
+    if (hasActiveDraft) {
+      setCollageTargetText(postText);
+    } else {
+      onApplyTextToCollage(postText, 'NEW');
+    }
+  };
+
   return (
-    <div className="flex flex-col h-[calc(100dvh-124px)] bg-[#070B0D]">
-      {/* Sticky Task & Mode Header */}
-      <div className="sticky top-0 z-20 border-b border-[#232F36] bg-[#0E1417] px-3 py-2.5 space-y-2">
+    <div className="flex flex-col min-h-[calc(100dvh-160px)] bg-[#070B0D]">
+      {/* Compact Header (zero cluttered pills/sub-tabs on main hub) */}
+      <div className="border-b border-[#232F36] bg-[#0E1417] px-3.5 py-2.5 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0 flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-[#0BFF11] shrink-0" />
-            <div className="min-w-0">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-[#A7B5BC]">
-                Текущая тема
-              </p>
-              <p className="text-xs font-extrabold text-white truncate">
-                {linkedTaskTitle || 'Свободный чат'}
-              </p>
-            </div>
-            {linkedTaskTitle && (
+            {subMode !== 'HUB' ? (
               <button
                 type="button"
-                onClick={onClearLinkedTask}
-                className="p-1 rounded-lg bg-[#151D22] text-[#A7B5BC] hover:text-white shrink-0"
-                title="Сбросить задачу на свободный чат"
+                onClick={() => setSubMode('HUB')}
+                className="min-h-[36px] inline-flex items-center gap-1 rounded-lg px-1.5 text-xs font-bold text-[#A7B5BC] hover:text-white shrink-0"
               >
-                <X className="w-3.5 h-3.5" />
+                <ArrowLeft className="w-4 h-4 text-[#0BFF11]" />
+                <span>Назад</span>
               </button>
+            ) : (
+              <Sparkles className="w-4 h-4 text-[#0BFF11] shrink-0" />
             )}
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold text-white truncate">
+                {subMode === 'BUILDER'
+                  ? 'Написать пост'
+                  : subMode === 'HISTORY'
+                  ? 'Заготовки постов'
+                  : subMode === 'CHAT'
+                  ? 'Диалог с помощником'
+                  : 'Помощник пресс-службы'}
+              </p>
+              {linkedTaskTitle && (
+                <p className="text-[11px] font-bold text-[#0BFF11] truncate">{linkedTaskTitle}</p>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                refreshProviderHealth();
-                setShowAiGuideModal(true);
-              }}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-xs font-bold text-[#0BFF11] hover:border-[#01A824]"
-              title="Где взять бесплатный API и какой ИИ лучше"
+              onClick={() => setSubMode(subMode === 'HISTORY' ? 'HUB' : 'HISTORY')}
+              className={`min-h-[38px] inline-flex items-center gap-1 rounded-xl border px-2.5 text-xs font-bold ${
+                subMode === 'HISTORY'
+                  ? 'border-[#0BFF11] bg-[#151D22] text-[#0BFF11]'
+                  : 'border-[#232F36] bg-[#151D22] text-[#A7B5BC] hover:text-white'
+              }`}
+              title="История заготовок"
             >
-              <HelpCircle className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Гид ИИ</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowChatGptModal(true)}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-xs font-bold text-white hover:border-[#01A824]"
-            >
-              <span>ChatGPT</span>
-              <ExternalLink className="w-3 h-3 text-[#0BFF11]" />
+              <History className="w-3.5 h-3.5" />
+              <span className="tabular-nums">{messages.filter((m) => m.role === 'assistant').length}</span>
             </button>
 
             <button
@@ -469,7 +511,7 @@ export function AiChatScreen({
                 refreshProviderHealth();
                 setShowSettingsModal(true);
               }}
-              className="p-2 rounded-xl border border-[#232F36] bg-[#151D22] text-[#A7B5BC] hover:text-[#0BFF11]"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-[#232F36] bg-[#151D22] text-[#A7B5BC] hover:text-[#0BFF11]"
               aria-label="Настройки ИИ и музыки"
             >
               <Settings className="w-4 h-4" />
@@ -477,138 +519,282 @@ export function AiChatScreen({
           </div>
         </div>
 
-        {/* Sub-mode tabs */}
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            onClick={() => setSubMode('CHAT')}
-            className={`rounded-xl py-1.5 text-xs font-bold transition ${
-              subMode === 'CHAT'
-                ? 'bg-[#0BFF11] text-[#070B0D]'
-                : 'border border-[#232F36] bg-[#151D22] text-[#A7B5BC]'
-            }`}
-          >
-            Чат с ИИ
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubMode('BUILDER')}
-            className={`rounded-xl py-1.5 text-xs font-bold transition ${
-              subMode === 'BUILDER'
-                ? 'bg-[#0BFF11] text-[#070B0D]'
-                : 'border border-[#232F36] bg-[#151D22] text-[#A7B5BC]'
-            }`}
-          >
-            Конструктор поста
-          </button>
-        </div>
+        {/* Linked Task banner with explicit Apply / Reset */}
+        {(linkedTaskTitle || linkedTaskPrompt) && (
+          <div className="rounded-xl border border-[#01A824]/50 bg-[#151D22] px-3 py-2 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold text-[#0BFF11] truncate">
+                Задача: {linkedTaskTitle || 'Без названия'}
+              </p>
+              {linkedTaskPrompt && (
+                <p className="text-[11px] text-[#A7B5BC] truncate">{linkedTaskPrompt}</p>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={applyLinkedTaskToForm}
+                className="rounded-lg bg-[#0BFF11] px-2.5 py-1 text-[11px] font-extrabold text-[#070B0D]"
+              >
+                Применить
+              </button>
+              <button
+                type="button"
+                onClick={onClearLinkedTask}
+                className="rounded-lg border border-[#232F36] bg-[#0E1417] px-2 py-1 text-[11px] font-bold text-[#A7B5BC] hover:text-white"
+              >
+                Сбросить
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
-      {subMode === 'BUILDER' ? (
-        <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
-          <div className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-4 space-y-3">
-            <div>
-              <label className="block text-xs font-bold text-[#A7B5BC] mb-1">Формат поста</label>
-              <select
-                value={postType}
-                onChange={(e) => setPostType(e.target.value)}
-                className="w-full rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2.5 text-sm text-white outline-none"
-              >
-                {POST_TYPES.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
+      {/* MODE 0: Clean Hub (Stage 08 Screen 1) */}
+      {subMode === 'HUB' && (
+        <div className="flex-1 flex flex-col justify-between px-3.5 py-3.5 space-y-4">
+          <div className="space-y-3">
+            {/* 1 Main Action */}
+            <button
+              type="button"
+              data-guide="ai-write-post"
+              onClick={() => setSubMode('BUILDER')}
+              className="w-full min-h-[68px] rounded-2xl border border-[#0BFF11] bg-[#0E1417] px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#151D22] transition"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[#0BFF11] text-[#070B0D] flex items-center justify-center shrink-0">
+                  <Sparkles className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold text-white">Написать пост</p>
+                  <p className="text-xs text-[#A7B5BC]">
+                    Короткая анкета по событию + 5 чистых треков
+                  </p>
+                </div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-[#0BFF11] shrink-0" />
+            </button>
+
+            {/* 4 Clean Presets */}
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-bold text-[#A7B5BC] px-0.5">Быстрые сценарии</p>
+              <div className="rounded-2xl border border-[#232F36] bg-[#0E1417] divide-y divide-[#232F36]">
+                {QUICK_PRESETS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setPromptInput(p.prompt);
+                      setSubMode('CHAT');
+                    }}
+                    className="w-full min-h-[50px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#151D22] first:rounded-t-2xl last:rounded-b-2xl transition"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-white">{p.label}</p>
+                      <p className="text-[11px] text-[#A7B5BC] truncate">{p.hint}</p>
+                    </div>
+                    <ArrowRight className="w-4 h-4 text-[#7D8C95] shrink-0" />
+                  </button>
                 ))}
-              </select>
+              </div>
             </div>
 
+            {/* Secondary links row */}
+            <div className="flex items-center justify-between gap-2 px-1">
+              <button
+                type="button"
+                onClick={() => setShowChatGptModal(true)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 text-xs font-bold text-[#0BFF11]"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Открыть в ChatGPT без ключа</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  refreshProviderHealth();
+                  setShowAiGuideModal(true);
+                }}
+                className="min-h-[40px] inline-flex items-center gap-1 text-xs font-semibold text-[#A7B5BC] hover:text-white"
+              >
+                <HelpCircle className="w-3.5 h-3.5" />
+                <span>Справка ИИ</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Direct free-form prompt bar at bottom */}
+          <div className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-2.5 space-y-2">
+            {effectiveImage && (
+              <div className="flex items-center justify-between rounded-xl bg-[#151D22] px-2.5 py-1.5">
+                <div className="flex items-center gap-2">
+                  <img src={effectiveImage} alt="Превью" className="w-8 h-8 rounded object-cover" />
+                  <span className="text-[11px] text-[#A7B5BC]">Фото прикреплено</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttachedPhoto(null);
+                    onClearPendingImage();
+                  }}
+                  className="p-1 text-[#A7B5BC] hover:text-white"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+            <div className="flex items-end gap-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl border border-[#232F36] bg-[#151D22] text-[#0BFF11] shrink-0"
+                title="Прикрепить фото"
+              >
+                <ImagePlus className="w-4 h-4" />
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  const url = await fileToDataUrl(f, 1200);
+                  setAttachedPhoto(url);
+                  e.target.value = '';
+                }}
+                className="hidden"
+              />
+              <input
+                type="text"
+                value={promptInput}
+                onChange={(e) => setPromptInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && (promptInput.trim() || effectiveImage)) {
+                    sendToAi(promptInput, effectiveImage, true);
+                  }
+                }}
+                placeholder="Задать свой вопрос или вставить черновик..."
+                className="flex-1 min-h-[44px] rounded-xl border border-[#232F36] bg-[#151D22] px-3 text-xs text-white outline-none focus:border-[#0BFF11]"
+              />
+              <button
+                type="button"
+                disabled={sending || (!promptInput.trim() && !effectiveImage)}
+                onClick={() => sendToAi(promptInput, effectiveImage, true)}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-[#0BFF11] text-[#070B0D] shrink-0 disabled:opacity-40"
+                aria-label="Отправить"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODE 1: Clean 3-Field Post Composer (Stage 08 Screen 2) */}
+      {subMode === 'BUILDER' && (
+        <div className="flex-1 px-3.5 py-3.5 space-y-3">
+          <div className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-4 space-y-3.5">
             <div>
-              <label className="block text-xs font-bold text-[#A7B5BC] mb-1">Что произошло / повод *</label>
+              <label className="block text-xs font-bold text-[#A7B5BC] mb-1">Что произошло? *</label>
               <textarea
                 rows={2}
                 value={whatHappened}
                 onChange={(e) => setWhatHappened(e.target.value)}
                 placeholder="Например: Провели открытую спевку с кандидатами в ПГУАС"
-                className="w-full rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-sm text-white outline-none focus:border-[#0BFF11]"
+                className="w-full rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2.5 text-sm text-white outline-none focus:border-[#0BFF11]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-[#A7B5BC] mb-1">Участники / именинник</label>
+              <label className="block text-xs font-bold text-[#A7B5BC] mb-1">
+                Какие факты и имена упомянуть?
+              </label>
               <input
                 type="text"
                 value={whoParticipated}
                 onChange={(e) => setWhoParticipated(e.target.value)}
-                placeholder="Имена бойцов, комсостав или приглашённые"
-                className="w-full rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-sm text-white outline-none focus:border-[#0BFF11]"
+                placeholder="Бойцы, комсостав, дата, цифра или яркий момент"
+                className="w-full min-h-[44px] rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2.5 text-sm text-white outline-none focus:border-[#0BFF11]"
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-[#A7B5BC] mb-1">Живая деталь / итог</label>
-              <textarea
-                rows={2}
-                value={detailsOrResult}
-                onChange={(e) => setDetailsOrResult(e.target.value)}
-                placeholder="Цифры, смешной момент, атмосфера, планы"
-                className="w-full rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-sm text-white outline-none focus:border-[#0BFF11]"
-              />
+            <div className="grid grid-cols-1 @md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-[#A7B5BC] mb-1">Тон текста</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {TONE_OPTIONS.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setToneId(t.id)}
+                      className={`min-h-[42px] rounded-xl border px-2 text-xs font-bold transition ${
+                        toneId === t.id
+                          ? 'border-[#0BFF11] bg-[#151D22] text-[#0BFF11]'
+                          : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#A7B5BC] mb-1">Рубрика</label>
+                <select
+                  value={postType}
+                  onChange={(e) => setPostType(e.target.value)}
+                  className="w-full min-h-[42px] rounded-xl border border-[#232F36] bg-[#151D22] px-3 text-xs text-white outline-none"
+                >
+                  {POST_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div className="space-y-2 pt-1">
               <button
                 type="button"
-                disabled={sending}
+                disabled={sending || (!whatHappened.trim() && !detailsOrResult.trim() && !effectiveImage)}
                 onClick={() => {
-                  const combined = `Формат: ${postType}\nПовод: ${whatHappened}\nУчастники: ${whoParticipated}\nДетали: ${detailsOrResult}`;
-                  sendToGemini(combined, effectiveImage);
+                  const toneMeta = TONE_OPTIONS.find((t) => t.id === toneId);
+                  const combined = `Формат: ${postType}\nТон: ${toneMeta?.prompt || 'Живо'}\nПовод: ${whatHappened}\nФакты и участники: ${whoParticipated}${detailsOrResult ? `\nДетали: ${detailsOrResult}` : ''}`;
+                  sendToAi(combined, effectiveImage, true);
                 }}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0BFF11] py-3 text-sm font-extrabold text-[#070B0D] disabled:opacity-50"
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0BFF11] py-3 text-sm font-extrabold text-[#070B0D] disabled:opacity-50"
               >
                 <Sparkles className="w-4 h-4" />
-                <span>Написать пост и подобрать 5 песен</span>
+                <span>Создать текст и 5 треков</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setShowChatGptModal(true)}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#232F36] bg-[#151D22] py-2.5 text-xs font-bold text-white hover:border-[#01A824]"
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#232F36] bg-[#151D22] py-2.5 text-xs font-bold text-white hover:border-[#01A824]"
               >
                 <ExternalLink className="w-3.5 h-3.5 text-[#0BFF11]" />
-                <span>Скопировать промт и открыть ChatGPT</span>
+                <span>Скопировать промт для ChatGPT</span>
               </button>
             </div>
           </div>
         </div>
-      ) : (
-        <>
-          {/* Chat stream */}
-          <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+      )}
+
+      {/* MODE 2: Chat Stream */}
+      {subMode === 'CHAT' && (
+        <div className="flex-1 flex flex-col">
+          <div className="flex-1 px-3 py-3 space-y-3">
             {messages.length === 0 && (
-              <div className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 text-center space-y-2.5 my-4">
-                <Sparkles className="w-7 h-7 text-[#0BFF11] mx-auto" />
-                <h3 className="text-sm font-extrabold text-white">Редактор ССО «Авангард»</h3>
+              <div className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 text-center space-y-2 my-3">
+                <Sparkles className="w-6 h-6 text-[#0BFF11] mx-auto" />
+                <p className="text-sm font-extrabold text-white">Диалог с помощником</p>
                 <p className="text-xs text-[#A7B5BC] leading-relaxed">
-                  Опишите событие своими словами или прикрепите фото. Я напишу пост по стандарту отряда и отдельно подберу 2 отрядные + 3 подходящие по смыслу чистые песни.
+                  Опишите событие своими словами или прикрепите фото — я подготовлю текст поста и 5 чистых треков.
                 </p>
-                {!isLiteMode && (
-                  <p className="text-[11px] text-[#A7B5BC]">
-                    Провайдер: <span className="text-white font-semibold">{settings.aiProvider || 'auto'}</span> • Модель: <span className="text-white font-semibold">{settings.geminiModel}</span>
-                  </p>
-                )}
-                <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      refreshProviderHealth();
-                      setShowAiGuideModal(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-1.5 text-xs font-bold text-[#0BFF11]"
-                  >
-                    <HelpCircle className="w-3.5 h-3.5" />
-                    <span>Нет ключа? Инструкция и выбор ИИ</span>
-                  </button>
-                </div>
               </div>
             )}
 
@@ -632,13 +818,24 @@ export function AiChatScreen({
                 <div key={msg.id} className="space-y-2">
                   {/* Block 1: Post text ONLY */}
                   <div className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="text-[11px] font-bold text-[#0BFF11]">Готовый пост</span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {onApplyTextToCollage && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCollageWithPost(msg.postText)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-[11px] font-bold text-white hover:border-[#0BFF11]"
+                          >
+                            <Layers className="w-3 h-3 text-[#0BFF11]" />
+                            <span>В коллаж</span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => handleCopyPostOnly(msg)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#0BFF11] px-2.5 py-1 text-[11px] font-extrabold text-[#070B0D]"
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#0BFF11] px-2.5 py-1.5 text-[11px] font-extrabold text-[#070B0D]"
                         >
                           {copiedId === msg.id ? (
                             <>
@@ -654,12 +851,47 @@ export function AiChatScreen({
                         </button>
                       </div>
                     </div>
+
                     <p className="text-xs text-white whitespace-pre-wrap leading-relaxed select-text">
                       {msg.postText}
                     </p>
+
+                    {/* Quick edit chips */}
+                    <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[#232F36]/70">
+                      <button
+                        type="button"
+                        disabled={sending}
+                        onClick={() =>
+                          sendToAi(
+                            `Сократи этот пост примерно на 30%, сохранив живой смысл и факты:\n\n${msg.postText}`,
+                            null,
+                            false
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-[11px] font-bold text-[#A7B5BC] hover:text-white"
+                      >
+                        <Scissors className="w-3 h-3 text-[#0BFF11]" />
+                        <span>Короче</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sending}
+                        onClick={() =>
+                          sendToAi(
+                            `Перепиши этот пост в более живом и свежем ключе без штампов:\n\n${msg.postText}`,
+                            null,
+                            false
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-[11px] font-bold text-[#A7B5BC] hover:text-white"
+                      >
+                        <RotateCcw className="w-3 h-3 text-[#0BFF11]" />
+                        <span>Переписать</span>
+                      </button>
+                    </div>
                   </div>
 
-                  {/* Block 2: Music suggestions — selectable text, NO copy button */}
+                  {/* Block 2: Music suggestions */}
                   {msg.tracksText && (
                     <div className="rounded-2xl border border-[#232F36] bg-[#151D22] p-3.5 space-y-1.5">
                       <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#A7B5BC]">
@@ -680,10 +912,23 @@ export function AiChatScreen({
                 Пишу текст и подбираю чистые треки...
               </div>
             )}
+
+            {failedRequest && !sending && (
+              <div className="rounded-2xl border border-[#FF009D]/60 bg-[#151D22] p-3.5 flex items-center justify-between gap-3">
+                <p className="text-xs text-[#A7B5BC] leading-snug">{failedRequest.reason}</p>
+                <button
+                  type="button"
+                  onClick={() => sendToAi(failedRequest.text, failedRequest.img, false)}
+                  className="shrink-0 rounded-xl bg-[#0BFF11] px-3 py-2 text-xs font-extrabold text-[#070B0D]"
+                >
+                  Повторить
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Input composer */}
-          <div className="border-t border-[#232F36] bg-[#0E1417] p-2.5 space-y-2">
+          <div className="sticky bottom-[60px] border-t border-[#232F36] bg-[#0E1417] p-2.5 space-y-2">
             {effectiveImage && (
               <div className="flex items-center justify-between rounded-xl border border-[#232F36] bg-[#151D22] p-2">
                 <div className="flex items-center gap-2">
@@ -707,7 +952,7 @@ export function AiChatScreen({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="p-2.5 rounded-xl border border-[#232F36] bg-[#151D22] text-[#0BFF11] shrink-0"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl border border-[#232F36] bg-[#151D22] text-[#0BFF11] shrink-0"
                 title="Прикрепить фото для ИИ"
               >
                 <ImagePlus className="w-4 h-4" />
@@ -730,15 +975,15 @@ export function AiChatScreen({
                 rows={1}
                 value={promptInput}
                 onChange={(e) => setPromptInput(e.target.value)}
-                placeholder="Опишите событие или правки..."
-                className="flex-1 max-h-24 rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2.5 text-sm text-white outline-none focus:border-[#0BFF11] resize-none"
+                placeholder="Уточните детали или попросите правки..."
+                className="flex-1 min-h-[44px] max-h-24 rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2.5 text-sm text-white outline-none focus:border-[#0BFF11] resize-none"
               />
 
               <button
                 type="button"
                 disabled={sending || (!promptInput.trim() && !effectiveImage)}
-                onClick={() => sendToGemini(promptInput, effectiveImage)}
-                className="p-2.5 rounded-xl bg-[#0BFF11] text-[#070B0D] shrink-0 disabled:opacity-40"
+                onClick={() => sendToAi(promptInput, effectiveImage, true)}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-[#0BFF11] text-[#070B0D] shrink-0 disabled:opacity-40"
                 aria-label="Отправить"
               >
                 <Send className="w-4 h-4" />
@@ -746,18 +991,122 @@ export function AiChatScreen({
             </div>
 
             {messages.length > 0 && (
-              <div className="flex justify-end">
+              <div className="flex items-center justify-between text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setSubMode('BUILDER')}
+                  className="font-bold text-[#0BFF11]"
+                >
+                  Новая анкета поста
+                </button>
                 <button
                   type="button"
                   onClick={onClearMessages}
-                  className="text-[11px] font-semibold text-[#A7B5BC] hover:text-[#FF009D]"
+                  className="font-semibold text-[#A7B5BC] hover:text-[#FF009D]"
                 >
-                  Очистить историю чата
+                  Очистить историю
                 </button>
               </div>
             )}
           </div>
-        </>
+        </div>
+      )}
+
+      {/* MODE 3: Saved Drafts / History */}
+      {subMode === 'HISTORY' && (
+        <div className="flex-1 px-3.5 py-3.5 space-y-3">
+          {messages.filter((m) => m.role === 'assistant' && m.postText).length === 0 ? (
+            <div className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-8 text-center text-xs text-[#A7B5BC]">
+              Здесь появятся готовые посты для быстрого копирования и отправки в коллаж.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {messages
+                .filter((m) => m.role === 'assistant' && m.postText)
+                .slice()
+                .reverse()
+                .map((m) => (
+                  <div
+                    key={m.id}
+                    className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-3.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono text-[#A7B5BC]">
+                        {new Date(m.createdAtMs).toLocaleString('ru-RU', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {onApplyTextToCollage && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCollageWithPost(m.postText)}
+                            className="rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1 text-[11px] font-bold text-white"
+                          >
+                            В коллаж
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleCopyPostOnly(m)}
+                          className="rounded-lg bg-[#0BFF11] px-2.5 py-1 text-[11px] font-extrabold text-[#070B0D]"
+                        >
+                          {copiedId === m.id ? 'Скопировано' : 'Копировать'}
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-xs text-white whitespace-pre-wrap line-clamp-4">{m.postText}</p>
+                  </div>
+                ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Confirm Collage target modal */}
+      {collageTargetText && onApplyTextToCollage && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-3.5">
+            <h3 className="text-base font-extrabold text-white">Куда добавить подпись поста?</h3>
+            <p className="text-xs text-[#A7B5BC] leading-relaxed">
+              У вас уже открыт черновик коллажа. Можно обновить подпись в нём (прежний текст сохранится в истории) или начать новый коллаж.
+            </p>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const text = collageTargetText;
+                  setCollageTargetText(null);
+                  onApplyTextToCollage(text, 'CURRENT');
+                }}
+                className="w-full min-h-[44px] rounded-xl bg-[#0BFF11] py-2.5 text-xs font-extrabold text-[#070B0D]"
+              >
+                В текущий проект
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const text = collageTargetText;
+                  setCollageTargetText(null);
+                  onApplyTextToCollage(text, 'NEW');
+                }}
+                className="w-full min-h-[44px] rounded-xl border border-[#232F36] bg-[#151D22] py-2.5 text-xs font-bold text-white"
+              >
+                Создать новый коллаж
+              </button>
+              <button
+                type="button"
+                onClick={() => setCollageTargetText(null)}
+                className="w-full min-h-[40px] rounded-xl text-xs font-bold text-[#A7B5BC]"
+              >
+                Отмена
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ChatGPT Choice Modal */}
@@ -775,13 +1124,13 @@ export function AiChatScreen({
               </button>
             </div>
             <p className="text-xs text-[#A7B5BC] leading-relaxed">
-              Мы скопируем в буфер системный промт «Авангарда», данные из конструктора и список отрядных песен — вам останется только нажать «Вставить».
+              Мы скопируем в буфер системный промт «Авангарда», данные из анкеты и список отрядных песен — вам останется только нажать «Вставить».
             </p>
             <div className="space-y-2">
               <button
                 type="button"
                 onClick={() => handleCopyPromptAndOpenChatGpt(AVANPOST_PROMPTS.CHATGPT_PROJECT_URL)}
-                className="w-full flex items-center justify-between rounded-xl bg-[#0BFF11] px-4 py-3 text-xs font-extrabold text-[#070B0D]"
+                className="w-full min-h-[44px] flex items-center justify-between rounded-xl bg-[#0BFF11] px-4 py-3 text-xs font-extrabold text-[#070B0D]"
               >
                 <span>Проект: Посты ССО «Авангард»</span>
                 <ExternalLink className="w-4 h-4" />
@@ -791,7 +1140,7 @@ export function AiChatScreen({
                 onClick={() =>
                   handleCopyPromptAndOpenChatGpt(AVANPOST_PROMPTS.BIRTHDAY_CHATGPT_CARDS_URL)
                 }
-                className="w-full flex items-center justify-between rounded-xl border border-[#232F36] bg-[#151D22] px-4 py-3 text-xs font-bold text-white"
+                className="w-full min-h-[44px] flex items-center justify-between rounded-xl border border-[#232F36] bg-[#151D22] px-4 py-3 text-xs font-bold text-white"
               >
                 <span>Проект: Открытки ко Дню рождения</span>
                 <ExternalLink className="w-4 h-4 text-[#0BFF11]" />
@@ -801,12 +1150,12 @@ export function AiChatScreen({
         </div>
       )}
 
-      {/* Gear Settings Modal: Model, Topic Guard, Training Context, songs.json */}
+      {/* Gear Settings Modal: 2 compact tabs (Model/Style | Songs DB) */}
       {showSettingsModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end @md:items-center justify-center p-0 @md:p-4">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-t-3xl @md:rounded-2xl border border-[#232F36] bg-[#0E1417] p-4 space-y-3.5">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-white">Настройки ИИ и музыки</h3>
+              <h3 className="text-base font-extrabold text-white">Настройки ИИ</h3>
               <button
                 type="button"
                 onClick={() => setShowSettingsModal(false)}
@@ -816,332 +1165,261 @@ export function AiChatScreen({
               </button>
             </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-[#A7B5BC]">Провайдер ИИ на сервере</label>
-                <button
-                  type="button"
-                  onClick={() => setShowAiGuideModal(true)}
-                  className="text-[11px] font-bold text-[#0BFF11]"
-                >
-                  Сравнить и получить ключ →
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {[
-                  {
-                    id: 'auto' as const,
-                    label: 'Авто (первый рабочий)',
-                    serverActive: Object.values(providerStatus).some(Boolean),
-                    localActive: Object.values(customApiKeys).some((v) => Boolean(v?.trim())),
-                  },
-                  {
-                    id: 'gemini' as const,
-                    label: 'Google Gemini',
-                    serverActive: providerStatus.gemini,
-                    localActive: Boolean(customApiKeys.gemini?.trim()),
-                  },
-                  {
-                    id: 'groq' as const,
-                    label: 'Groq (Llama)',
-                    serverActive: providerStatus.groq,
-                    localActive: Boolean(customApiKeys.groq?.trim()),
-                  },
-                  {
-                    id: 'openrouter' as const,
-                    label: 'OpenRouter Free',
-                    serverActive: providerStatus.openrouter,
-                    localActive: Boolean(customApiKeys.openrouter?.trim()),
-                  },
-                  {
-                    id: 'mistral' as const,
-                    label: 'Mistral AI',
-                    serverActive: providerStatus.mistral,
-                    localActive: Boolean(customApiKeys.mistral?.trim()),
-                  },
-                ].map((p) => {
-                  const selected = (settings.aiProvider || 'auto') === p.id;
-                  const isActive = p.serverActive || p.localActive;
-                  const dotTitle =
-                    p.localActive && p.serverActive
-                      ? 'Задан свой ключ и настроен на сервере'
-                      : p.localActive
-                      ? 'Задан свой ключ в браузере'
-                      : p.serverActive
-                      ? 'Настроен на сервере'
-                      : 'Не задан';
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        onUpdateSettings({ aiProvider: p.id });
-                        if (p.id !== 'auto') setKeyInputProvider(p.id);
-                      }}
-                      className={`rounded-xl py-2 px-2.5 text-left border ${
-                        selected
-                          ? 'border-[#0BFF11] bg-[#151D22] text-white'
-                          : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
-                      } ${p.id === 'auto' ? 'col-span-2' : ''}`}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-xs font-bold truncate">{p.label}</span>
-                        <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            isActive ? 'bg-[#0BFF11]' : 'bg-[#232F36]'
-                          }`}
-                          title={dotTitle}
-                        />
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSettingsTab('MODEL')}
+                className={`min-h-[40px] rounded-xl text-xs font-extrabold transition ${
+                  settingsTab === 'MODEL'
+                    ? 'bg-[#0BFF11] text-[#070B0D]'
+                    : 'border border-[#232F36] bg-[#151D22] text-[#A7B5BC]'
+                }`}
+              >
+                Модель и стиль
+              </button>
+              <button
+                type="button"
+                onClick={() => setSettingsTab('SONGS')}
+                className={`min-h-[40px] rounded-xl text-xs font-extrabold transition ${
+                  settingsTab === 'SONGS'
+                    ? 'bg-[#0BFF11] text-[#070B0D]'
+                    : 'border border-[#232F36] bg-[#151D22] text-[#A7B5BC]'
+                }`}
+              >
+                База песен ({songs.length})
+              </button>
             </div>
 
-            {/* Personal API key (stored strictly in localStorage) */}
-            <div className="rounded-xl border border-[#232F36] bg-[#151D22] p-3 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5 text-[#0BFF11]" />
-                  <label className="text-xs font-bold text-white">Свой API-ключ</label>
-                </div>
-                {customApiKeys[activeKeyProvider]?.trim() && (
-                  <span className="text-[10px] font-bold text-[#0BFF11]">Сохранён локально</span>
-                )}
-              </div>
-
-              {(settings.aiProvider || 'auto') === 'auto' && (
-                <div className="grid grid-cols-4 gap-1">
-                  {(
-                    [
-                      { id: 'gemini', label: 'Gemini' },
-                      { id: 'groq', label: 'Groq' },
-                      { id: 'openrouter', label: 'OpenR' },
-                      { id: 'mistral', label: 'Mistral' },
-                    ] as const
-                  ).map((item) => {
-                    const hasKey = Boolean(customApiKeys[item.id]?.trim());
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setKeyInputProvider(item.id)}
-                        className={`rounded-lg py-1 px-1.5 text-[10px] font-bold border flex items-center justify-center gap-1 ${
-                          keyInputProvider === item.id
-                            ? 'border-[#0BFF11] bg-[#0E1417] text-white'
-                            : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
-                        }`}
-                      >
-                        <span className="truncate">{item.label}</span>
-                        {hasKey && <span className="w-1.5 h-1.5 rounded-full bg-[#0BFF11] shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div className="flex items-center gap-1.5">
-                <div className="relative flex-1 min-w-0">
-                  <input
-                    type={showCustomApiKey ? 'text' : 'password'}
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={customApiKeys[activeKeyProvider] || ''}
-                    onChange={(e) => updateCustomApiKey(activeKeyProvider, e.target.value)}
-                    placeholder={`Ключ для ${
-                      activeKeyProvider === 'gemini'
-                        ? 'Gemini'
-                        : activeKeyProvider === 'groq'
-                        ? 'Groq'
-                        : activeKeyProvider === 'openrouter'
-                        ? 'OpenRouter'
-                        : 'Mistral'
-                    }...`}
-                    className="w-full rounded-lg border border-[#232F36] bg-[#0E1417] pl-2.5 pr-9 py-2 text-xs font-mono text-white outline-none focus:border-[#0BFF11]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowCustomApiKey((prev) => !prev)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#A7B5BC] hover:text-white"
-                    aria-label={showCustomApiKey ? 'Скрыть ключ' : 'Показать ключ'}
-                  >
-                    {showCustomApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  disabled={!customApiKeys[activeKeyProvider]?.trim()}
-                  onClick={() => clearCustomApiKey(activeKeyProvider)}
-                  className="shrink-0 rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-2 text-xs font-bold text-[#FF009D] disabled:opacity-40"
-                >
-                  Очистить
-                </button>
-              </div>
-
-              <p className="text-[10px] text-[#A7B5BC] leading-relaxed">
-                Хранится только в этом браузере. В Штаб и GitHub не отправляется.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-[#A7B5BC]">Режим Gemini (если выбран Gemini)</label>
-              <div className="grid grid-cols-2 gap-2">
-                {[
-                  { id: 'gemini-4-hydrogen' as const, label: 'Умный (точный)' },
-                  { id: 'gemini-3.5-flash-lite' as const, label: 'Быстрый (лайт)' },
-                ].map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => onUpdateSettings({ geminiModel: m.id })}
-                    className={`rounded-xl py-2 px-2.5 text-xs font-bold border ${
-                      settings.geminiModel === m.id
-                        ? 'border-[#0BFF11] bg-[#151D22] text-[#0BFF11]'
-                        : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <label className="flex items-center justify-between rounded-xl border border-[#232F36] bg-[#151D22] p-3 cursor-pointer">
-              <div>
-                <p className="text-xs font-bold text-white">Ценз музыки и текста</p>
-                <p className="text-[11px] text-[#A7B5BC]">
-                  Без мата, алкоголя, курения и темы смерти
-                </p>
-              </div>
-              <input
-                type="checkbox"
-                checked={settings.topicGuardEnabled}
-                onChange={(e) => onUpdateSettings({ topicGuardEnabled: e.target.checked })}
-                className="w-4 h-4 accent-[#0BFF11]"
-              />
-            </label>
-
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-bold text-[#A7B5BC]">Системный стиль постов</label>
-                <button
-                  type="button"
-                  onClick={() => onUpdateSettings({ customTrainingContext: DEFAULT_TRAINING_CONTEXT })}
-                  className="text-[11px] font-bold text-[#0BFF11]"
-                >
-                  Сбросить
-                </button>
-              </div>
-              <textarea
-                rows={4}
-                value={settings.customTrainingContext}
-                onChange={(e) => onUpdateSettings({ customTrainingContext: e.target.value })}
-                className="w-full rounded-xl border border-[#232F36] bg-[#151D22] p-2.5 text-xs text-white outline-none focus:border-[#0BFF11]"
-              />
-            </div>
-
-            {/* Songs database manager */}
-            <div className="border-t border-[#232F36] pt-3 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-xs font-extrabold text-white">
-                    База песен отряда ({songs.length})
-                  </h4>
-                  {isPrivileged && profile.gasUrl && (
-                    <span className="text-[10px] font-bold text-[#0BFF11]">Облако синхронизируется</span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={onRefreshCloud}
-                  disabled={syncingCloud}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-[11px] font-bold text-[#0BFF11] disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3 h-3 ${syncingCloud ? 'animate-spin' : ''}`} />
-                  <span>Обновить с сервера</span>
-                </button>
-              </div>
-
-              <div className="rounded-xl border border-[#232F36] bg-[#151D22] p-3 space-y-2">
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    value={newSongArtist}
-                    onChange={(e) => setNewSongArtist(e.target.value)}
-                    placeholder="Исполнитель"
-                    className="rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-1.5 text-xs text-white outline-none"
-                  />
-                  <input
-                    type="text"
-                    value={newSongTitle}
-                    onChange={(e) => setNewSongTitle(e.target.value)}
-                    placeholder="Название песни"
-                    className="rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-1.5 text-xs text-white outline-none"
-                  />
-                </div>
-                <input
-                  type="text"
-                  value={newSongMood}
-                  onChange={(e) => setNewSongMood(e.target.value)}
-                  placeholder="Повод / тема (целина, костёр, спорт...)"
-                  className="w-full rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-1.5 text-xs text-white outline-none"
-                />
-                <div className="flex items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-1.5 text-xs text-[#A7B5BC]">
-                    <input
-                      type="checkbox"
-                      checked={newSongSquad}
-                      onChange={(e) => setNewSongSquad(e.target.checked)}
-                      className="accent-[#0BFF11]"
-                    />
-                    <span>Отрядная песня</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleAddSong}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#0BFF11] px-3 py-1.5 text-xs font-extrabold text-[#070B0D]"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Добавить</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="max-h-48 overflow-y-auto space-y-1.5">
-                {songs.map((s) => (
-                  <div
-                    key={s.id}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-white truncate">
-                        {s.artist} — {s.title}
-                      </p>
-                      <p className="text-[10px] text-[#A7B5BC] truncate">
-                        {s.isSquadSong ? 'Отрядная' : 'Внешняя'} • {s.mood}
-                      </p>
-                    </div>
+            {settingsTab === 'MODEL' ? (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-[#A7B5BC]">Провайдер ИИ</label>
                     <button
                       type="button"
-                      onClick={() => onUpdateSongs(songs.filter((x) => x.id !== s.id))}
-                      className="p-1 text-[#A7B5BC] hover:text-[#FF009D]"
-                      aria-label="Удалить песню"
+                      onClick={() => setShowAiGuideModal(true)}
+                      className="text-[11px] font-bold text-[#0BFF11]"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      Сравнить ИИ →
                     </button>
                   </div>
-                ))}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {[
+                      { id: 'auto' as const, label: 'Авто (первый рабочий)', active: Object.values(providerStatus).some(Boolean) },
+                      { id: 'gemini' as const, label: 'Google Gemini', active: providerStatus.gemini },
+                      { id: 'groq' as const, label: 'Groq (Llama)', active: providerStatus.groq },
+                      { id: 'openrouter' as const, label: 'OpenRouter Free', active: providerStatus.openrouter },
+                      { id: 'mistral' as const, label: 'Mistral AI', active: providerStatus.mistral },
+                    ].map((p) => {
+                      const selected = (settings.aiProvider || 'auto') === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ aiProvider: p.id })}
+                          className={`rounded-xl py-2 px-2.5 text-left border ${
+                            selected
+                              ? 'border-[#0BFF11] bg-[#151D22] text-white'
+                              : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
+                          } ${p.id === 'auto' ? 'col-span-2' : ''}`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-bold truncate">{p.label}</span>
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                (p.active || (p.id === 'auto' ? Object.values(customApiKeys).some(Boolean) : customApiKeys[p.id])) ? 'bg-[#0BFF11]' : 'bg-[#232F36]'
+                              }`}
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <details className="space-y-2 text-sm">
+                  <summary>Личные ключи ИИ на этом устройстве</summary>
+                  {AI_PROVIDER_GUIDE.map(({ id, name }) => (
+                    <label className="block" key={id}>{name}
+                      <input type="password" autoComplete="off" className="mt-1 w-full rounded-lg bg-[#151D22] p-3"
+                        value={customApiKeys[id] || ''}
+                        onChange={event => {
+                          const next = { ...customApiKeys, [id]: event.target.value.trim() };
+                          setCustomApiKeys(next);
+                          persistCustomApiKeys(next);
+                        }} />
+                    </label>
+                  ))}
+                </details>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: 'gemini-4-hydrogen' as const, label: 'Умный (точный)' },
+                    { id: 'gemini-3.5-flash-lite' as const, label: 'Быстрый (лайт)' },
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onUpdateSettings({ geminiModel: m.id })}
+                      className={`rounded-xl py-2 px-2.5 text-xs font-bold border ${
+                        settings.geminiModel === m.id
+                          ? 'border-[#0BFF11] bg-[#151D22] text-[#0BFF11]'
+                          : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="flex items-center justify-between rounded-xl border border-[#232F36] bg-[#151D22] p-3 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-bold text-white">Ценз музыки и текста</p>
+                    <p className="text-[11px] text-[#A7B5BC]">Без мата, алкоголя и запретных тем</p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.topicGuardEnabled}
+                    onChange={(e) => onUpdateSettings({ topicGuardEnabled: e.target.checked })}
+                    className="w-4 h-4 accent-[#0BFF11]"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between rounded-xl border border-[#232F36] bg-[#151D22] p-3 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-bold text-white">Всегда показывать все инструменты</p>
+                    <p className="text-[11px] text-[#A7B5BC]">Снимает режим новичка в редакторе</p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.alwaysShowAllTools)}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        alwaysShowAllTools: e.target.checked,
+                        isLiteMode: !e.target.checked && settings.isLiteMode,
+                      })
+                    }
+                    className="w-4 h-4 accent-[#0BFF11]"
+                  />
+                </label>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-bold text-[#A7B5BC]">Системный стиль постов</label>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings({ customTrainingContext: DEFAULT_TRAINING_CONTEXT })}
+                      className="text-[11px] font-bold text-[#0BFF11]"
+                    >
+                      Сбросить
+                    </button>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={settings.customTrainingContext}
+                    onChange={(e) => onUpdateSettings({ customTrainingContext: e.target.value })}
+                    className="w-full rounded-xl border border-[#232F36] bg-[#151D22] p-2.5 text-xs text-white outline-none focus:border-[#0BFF11]"
+                  />
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-[#A7B5BC]">
+                    {isPrivileged && profile.gasUrl
+                      ? 'Синхронизация со Штабом активна'
+                      : 'Локальная база отряда'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onRefreshCloud}
+                    disabled={syncingCloud}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-[11px] font-bold text-[#0BFF11] disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${syncingCloud ? 'animate-spin' : ''}`} />
+                    <span>Обновить</span>
+                  </button>
+                </div>
+
+                <div className="rounded-xl border border-[#232F36] bg-[#151D22] p-3 space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={newSongArtist}
+                      onChange={(e) => setNewSongArtist(e.target.value)}
+                      placeholder="Исполнитель"
+                      className="rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-1.5 text-xs text-white outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={newSongTitle}
+                      onChange={(e) => setNewSongTitle(e.target.value)}
+                      placeholder="Название песни"
+                      className="rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={newSongMood}
+                    onChange={(e) => setNewSongMood(e.target.value)}
+                    placeholder="Повод / тема (целина, костёр, спорт...)"
+                    className="w-full rounded-lg border border-[#232F36] bg-[#0E1417] px-2.5 py-1.5 text-xs text-white outline-none"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-xs text-[#A7B5BC]">
+                      <input
+                        type="checkbox"
+                        checked={newSongSquad}
+                        onChange={(e) => setNewSongSquad(e.target.checked)}
+                        className="accent-[#0BFF11]"
+                      />
+                      <span>Отрядная песня</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleAddSong}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#0BFF11] px-3 py-1.5 text-xs font-extrabold text-[#070B0D]"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Добавить</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="max-h-56 overflow-y-auto space-y-1.5">
+                  {songs.map((s) => (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white truncate">
+                          {s.artist} — {s.title}
+                        </p>
+                        <p className="text-[11px] text-[#A7B5BC] truncate">
+                          {s.isSquadSong ? 'Отрядная' : 'Внешняя'} • {s.mood}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSongs(songs.filter((x) => x.id !== s.id))}
+                        className="p-1 text-[#A7B5BC] hover:text-[#FF009D]"
+                        aria-label="Удалить песню"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {/* AI Providers Comparison & Instructions Modal */}
       {showAiGuideModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end @md:items-center justify-center p-0 @md:p-4">
+          <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-t-3xl @md:rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-base font-extrabold text-white">Бесплатные ИИ: инструкции и сравнение</h3>
@@ -1158,16 +1436,13 @@ export function AiChatScreen({
               </button>
             </div>
 
-            {/* Zero-key option for squad fighters */}
             <div className="rounded-xl border border-[#01A824] bg-[#151D22] p-3.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold text-[#0BFF11]">Вариант 0 — вообще без API-ключа</span>
-                <span className="rounded-lg bg-[#0BFF11] px-2 py-0.5 text-[10px] font-extrabold text-[#070B0D]">
-                  Для всех бойцов
-                </span>
+                <span className="text-[11px] font-extrabold text-[#0BFF11]">Для всех бойцов</span>
               </div>
               <p className="text-xs text-[#A7B5BC] leading-relaxed">
-                Если у вас нет своего API или сервер не настроен, просто нажмите кнопку <strong className="text-white">«ChatGPT»</strong> сверху: приложение само скопирует промт, стиль отряда, данные из конструктора и базу песен в буфер обмена — останется только вставить в готовый проект ChatGPT.
+                Нажмите «Скопировать промт для ChatGPT» — приложение само подставит стиль отряда, данные анкеты и базу песен.
               </p>
               <button
                 type="button"
@@ -1175,79 +1450,53 @@ export function AiChatScreen({
                   setShowAiGuideModal(false);
                   setShowChatGptModal(true);
                 }}
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0BFF11] py-2 text-xs font-extrabold text-[#070B0D]"
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0BFF11] py-2 text-xs font-extrabold text-[#070B0D]"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>Открыть проект ChatGPT</span>
               </button>
             </div>
 
-            {/* Provider cards */}
             <div className="space-y-3">
               {AI_PROVIDER_GUIDE.map((item) => {
                 const isActiveOnServer = providerStatus[item.id];
-                const hasLocalKey = Boolean(customApiKeys[item.id]?.trim());
-                const isActive = isActiveOnServer || hasLocalKey;
-                const safeGuideUrl = safeExternalUrl(item.url);
                 return (
-                  <div
-                    key={item.id}
-                    className="rounded-xl border border-[#232F36] bg-[#151D22] p-3.5 space-y-2.5"
-                  >
+                  <div key={item.id} className="rounded-xl border border-[#232F36] bg-[#151D22] p-3.5 space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
                           <h4 className="text-xs font-extrabold text-white">{item.name}</h4>
-                          <span className="rounded-md border border-[#232F36] bg-[#0E1417] px-1.5 py-0.5 text-[10px] font-bold text-[#0BFF11]">
-                            {item.badge}
-                          </span>
+                          <span className="text-[11px] font-bold text-[#0BFF11]">· {item.badge}</span>
                         </div>
-                        <p className="text-[10px] font-mono text-[#A7B5BC] mt-0.5">
-                          Переменная сервера: {item.envName}
-                        </p>
+                        <p className="text-[11px] font-mono text-[#A7B5BC] mt-0.5">{item.envName}</p>
                       </div>
                       <span
-                        className={`rounded-lg px-2 py-0.5 text-[10px] font-bold shrink-0 ${
-                          isActive
-                            ? 'bg-[#01A824]/25 text-[#0BFF11]'
-                            : 'bg-[#0E1417] text-[#A7B5BC]'
+                        className={`text-[11px] font-bold shrink-0 ${
+                          isActiveOnServer ? 'text-[#0BFF11]' : 'text-[#A7B5BC]'
                         }`}
                       >
-                        {hasLocalKey && !isActiveOnServer ? 'Свой ключ ✓' : isActive ? 'Активен ✓' : 'Не задан'}
+                        {isActiveOnServer ? 'Активен ✓' : 'Не задан'}
                       </span>
                     </div>
 
-                    <div className="space-y-1 text-xs leading-relaxed">
-                      <p className="text-[#A7B5BC]">
-                        <span className="text-[#0BFF11] font-bold">+ Плюсы: </span>
-                        {item.pros}
-                      </p>
-                      <p className="text-[#A7B5BC]">
-                        <span className="text-[#FF009D] font-bold">− Минусы: </span>
-                        {item.cons}
-                      </p>
-                    </div>
+                    <p className="text-xs text-[#A7B5BC] leading-relaxed">
+                      <span className="text-[#0BFF11] font-bold">+ </span>
+                      {item.pros}
+                    </p>
+                    <p className="text-xs text-[#A7B5BC] leading-relaxed">
+                      <span className="text-[#FF009D] font-bold">− </span>
+                      {item.cons}
+                    </p>
 
-                    <div className="rounded-lg border border-[#232F36] bg-[#0E1417] p-2.5 space-y-1">
-                      <p className="text-[11px] font-bold text-white">Как получить бесплатный ключ:</p>
-                      <ol className="list-decimal list-inside space-y-1 text-[11px] text-[#A7B5BC]">
-                        {item.steps.map((step, i) => (
-                          <li key={i}>{step}</li>
-                        ))}
-                      </ol>
-                    </div>
-
-                    {safeGuideUrl && (
-                      <a
-                        href={safeGuideUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0BFF11]"
-                      >
-                        <span>Открыть кабинет получения ключа</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                    )}
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0BFF11]"
+                    >
+                      <span>Получить ключ</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
                   </div>
                 );
               })}

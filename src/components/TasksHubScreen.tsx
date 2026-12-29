@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Calendar as CalendarIcon,
   CheckCircle2,
   ChevronLeft,
@@ -7,14 +8,15 @@ import {
   ExternalLink,
   Layers,
   Lock,
+  MessageSquare,
   Phone,
   Plus,
   QrCode,
   RefreshCw,
+  Send,
   ShieldAlert,
   Sparkles,
   Trash2,
-  Trophy,
   UserCheck,
   UserPlus,
   Users,
@@ -28,8 +30,8 @@ import {
   computeEventsForYear,
 } from '../data/avanpostData';
 import { decryptPhoneFromCloud } from '../lib/crypto';
-import { safeExternalUrl, safePhoneUrl } from '../lib/safeUrl';
 import {
+  CollageTemplate,
   RosterMember,
   SquadCalendarEvent,
   SquadTask,
@@ -40,11 +42,16 @@ import {
   UserRole,
 } from '../types';
 
-const TASK_FILTERS: Array<{ id: TaskFilterId; label: string }> = [
-  { id: 'ALL', label: 'Все' },
-  { id: 'FREE', label: 'Свободные' },
+// Stage 09: Fighter-first order: Мои · Свободные · Все (+ secondary status filter)
+const PRIMARY_FILTERS: Array<{ id: TaskFilterId; label: string }> = [
   { id: 'MY', label: 'Мои' },
+  { id: 'FREE', label: 'Свободные' },
+  { id: 'ALL', label: 'Все' },
+];
+
+const SECONDARY_FILTERS: Array<{ id: TaskFilterId; label: string }> = [
   { id: 'IN_PROGRESS', label: 'В работе' },
+  { id: 'REVIEW', label: 'На проверке' },
   { id: 'DONE', label: 'Готово' },
 ];
 
@@ -54,35 +61,17 @@ const ROLE_LABELS: Record<UserRole, string> = {
   MEMBER: 'Боец',
 };
 
-const ONLINE_THRESHOLD_MS = 5 * 60 * 1000;
-const RECENT_THRESHOLD_MS = 20 * 60 * 1000;
-
-function formatMemberPresence(lastSeenMillis: number, nowMs: number): {
-  kind: 'online' | 'recent' | 'offline';
-  label: string;
-} {
-  if (!lastSeenMillis || !Number.isFinite(lastSeenMillis) || lastSeenMillis <= 0) {
-    return { kind: 'offline', label: 'Не в сети' };
+function getReviewLabel(task: SquadTask): { text: string; tone: 'neutral' | 'warn' | 'ok' | 'pink' } | null {
+  if (task.reviewStatus === 'PENDING_REVIEW') {
+    return { text: 'На проверке', tone: 'warn' };
   }
-  const diff = nowMs - lastSeenMillis;
-  if (diff < ONLINE_THRESHOLD_MS) {
-    return { kind: 'online', label: 'Онлайн' };
+  if (task.reviewStatus === 'CHANGES_REQUESTED') {
+    return { text: 'Нужны правки', tone: 'pink' };
   }
-  if (diff < RECENT_THRESHOLD_MS) {
-    return { kind: 'recent', label: 'Недавно' };
+  if (task.reviewStatus === 'APPROVED' || task.status === 'Готово') {
+    return { text: 'Принято · Готово', tone: 'ok' };
   }
-  const seenDate = new Date(lastSeenMillis);
-  const nowDate = new Date(nowMs);
-  const isToday =
-    seenDate.getFullYear() === nowDate.getFullYear() &&
-    seenDate.getMonth() === nowDate.getMonth() &&
-    seenDate.getDate() === nowDate.getDate();
-  if (isToday) {
-    const time = seenDate.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-    return { kind: 'offline', label: `Был(а) в ${time}` };
-  }
-  const date = seenDate.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' });
-  return { kind: 'offline', label: `Был(а) ${date}` };
+  return null;
 }
 
 export function TasksHubScreen({
@@ -92,9 +81,15 @@ export function TasksHubScreen({
   tasks,
   roster,
   customDates,
+  allTemplates = [],
+  focusedTaskId,
+  onClearFocusedTask,
+  isOnline = true,
   syncingCloud,
   onRefreshCloud,
   onSaveTask,
+  onClaimTask,
+  onReviewTask,
   onDeleteTask,
   onOpenTaskInTemplate,
   onOpenTaskInAi,
@@ -112,9 +107,20 @@ export function TasksHubScreen({
   tasks: SquadTask[];
   roster: RosterMember[];
   customDates: SquadCalendarEvent[];
+  allTemplates?: CollageTemplate[];
+  focusedTaskId?: string | null;
+  onClearFocusedTask?: () => void;
+  isOnline?: boolean;
   syncingCloud: boolean;
   onRefreshCloud: () => void;
   onSaveTask: (task: SquadTask) => void;
+  onClaimTask?: (task: SquadTask) => Promise<void> | void;
+  onReviewTask?: (
+    task: SquadTask,
+    decision: 'SUBMIT' | 'APPROVE' | 'CHANGES_REQUESTED',
+    comment?: string,
+    vkUrl?: string
+  ) => Promise<void> | void;
   onDeleteTask: (taskId: string) => void;
   onOpenTaskInTemplate: (task: SquadTask) => void;
   onOpenTaskInAi: (task: SquadTask) => void;
@@ -126,31 +132,25 @@ export function TasksHubScreen({
   onOpenInviteQr: () => void;
   onShowToast: (msg: string) => void;
 }) {
-  const [taskFilter, setTaskFilter] = useState<TaskFilterId>('ALL');
+  const [taskFilter, setTaskFilter] = useState<TaskFilterId>('MY');
   const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null);
+  const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
+  const [vkDraftUrl, setVkDraftUrl] = useState('');
+  const [submissionNote, setSubmissionNote] = useState('');
+  const [reviewerNote, setReviewerNote] = useState('');
 
   // Create task modal
   const [showNewTask, setShowNewTask] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newDue, setNewDue] = useState('');
+  const [newExactDateTime, setNewExactDateTime] = useState('');
+  const [newLinkedTemplateId, setNewLinkedTemplateId] = useState('');
 
   // Calendar state
   const now = new Date();
-  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setClockNowMs(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
-  const onlineCount = useMemo(
-    () =>
-      roster.filter(
-        (m) => m.lastSeenMillis > 0 && clockNowMs - m.lastSeenMillis < ONLINE_THRESHOLD_MS
-      ).length,
-    [roster, clockNowMs]
-  );
   const [calYear, setCalYear] = useState(now.getFullYear());
-  const [calMonth, setCalMonth] = useState(now.getMonth() + 1); // 1-12
+  const [calMonth, setCalMonth] = useState(now.getMonth() + 1);
   const [selectedDay, setSelectedDay] = useState<number | null>(now.getDate());
   const [showAddDateModal, setShowAddDateModal] = useState(false);
   const [dateTitle, setDateTitle] = useState('');
@@ -167,6 +167,27 @@ export function TasksHubScreen({
   const [presetEmoji, setPresetEmoji] = useState('');
 
   const isPrivileged = profile.role === 'ADMIN' || profile.role === 'TRUSTED';
+
+  useEffect(() => {
+    if (focusedTaskId) {
+      setHighlightedTaskId(focusedTaskId);
+      setDetailTaskId(focusedTaskId);
+      onChangeSubTab('FEED');
+    }
+  }, [focusedTaskId, onChangeSubTab]);
+
+  const detailTask = useMemo(
+    () => (detailTaskId ? tasks.find((t) => t.id === detailTaskId) || null : null),
+    [detailTaskId, tasks]
+  );
+
+  useEffect(() => {
+    if (detailTask) {
+      setVkDraftUrl(detailTask.vkPostUrl || '');
+      setSubmissionNote(detailTask.submissionComment || '');
+      setReviewerNote(detailTask.reviewerComment || '');
+    }
+  }, [detailTask?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const takenRosterEmojis = useMemo(() => {
     const map = new Map<string, string>();
@@ -187,21 +208,23 @@ export function TasksHubScreen({
     return roster.find((m) => m.nickname.trim().toLowerCase() === clean) || null;
   }, [presetNick, roster]);
 
-  const activityStats = useMemo(() => {
-    const map = new Map<string, { nickname: string; doneCount: number; activeCount: number }>();
+  // Stage 10: Staff workload summary ONLY for privileged leadership (never public competition ranking)
+  const staffWorkloadSummary = useMemo(() => {
+    const map = new Map<string, { nickname: string; activeCount: number; reviewCount: number; doneCount: number }>();
     for (const m of roster) {
-      map.set(m.nickname, { nickname: m.nickname, doneCount: 0, activeCount: 0 });
+      map.set(m.nickname, { nickname: m.nickname, activeCount: 0, reviewCount: 0, doneCount: 0 });
     }
     for (const t of tasks) {
       const nick = (t.assigneeNickname || '').trim();
       if (!nick) continue;
-      const cur = map.get(nick) || { nickname: nick, doneCount: 0, activeCount: 0 };
+      const cur = map.get(nick) || { nickname: nick, activeCount: 0, reviewCount: 0, doneCount: 0 };
       if (t.status === 'Готово') cur.doneCount += 1;
+      else if (t.reviewStatus === 'PENDING_REVIEW') cur.reviewCount += 1;
       else if (t.status === 'Взял' || t.status === 'В работе') cur.activeCount += 1;
       map.set(nick, cur);
     }
     return Array.from(map.values()).sort(
-      (a, b) => b.doneCount - a.doneCount || b.activeCount - a.activeCount || a.nickname.localeCompare(b.nickname, 'ru')
+      (a, b) => b.activeCount - a.activeCount || b.reviewCount - a.reviewCount || a.nickname.localeCompare(b.nickname, 'ru')
     );
   }, [roster, tasks]);
 
@@ -213,6 +236,7 @@ export function TasksHubScreen({
       if (taskFilter === 'FREE') return t.status === 'Свободна';
       if (taskFilter === 'MY') return Boolean(isMine) && t.status !== 'Готово';
       if (taskFilter === 'IN_PROGRESS') return t.status === 'В работе' || t.status === 'Взял';
+      if (taskFilter === 'REVIEW') return t.reviewStatus === 'PENDING_REVIEW';
       if (taskFilter === 'DONE') return t.status === 'Готово';
       return true;
     });
@@ -226,7 +250,6 @@ export function TasksHubScreen({
   const calendarGridDays = useMemo(() => {
     const first = new Date(calYear, calMonth - 1, 1);
     const totalDays = new Date(calYear, calMonth, 0).getDate();
-    // Monday = 0
     const startOffset = (first.getDay() + 6) % 7;
     const cells: Array<number | null> = [];
     for (let i = 0; i < startOffset; i++) cells.push(null);
@@ -237,14 +260,38 @@ export function TasksHubScreen({
   const handleCreateTask = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim()) return;
+    let dueTimestampMs: number | undefined;
+    let dueLabel = newDue.trim();
+    let hasExactTime = false;
+    if (newExactDateTime) {
+      const parsed = new Date(newExactDateTime);
+      if (!Number.isNaN(parsed.getTime())) {
+        dueTimestampMs = parsed.getTime();
+        hasExactTime = true;
+        if (!dueLabel) {
+          dueLabel = parsed.toLocaleString('ru-RU', {
+            day: '2-digit',
+            month: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+          });
+        }
+      }
+    }
+
     const task: SquadTask = {
       id: `task_${Date.now()}`,
       title: newTitle.trim(),
       description: newDesc.trim(),
-      dueDateLabel: newDue.trim(),
+      dueDateLabel: dueLabel,
+      dueTimestampMs,
+      hasExactTime,
+      deadlineVersion: dueTimestampMs ? 1 : undefined,
+      linkedTemplateId: newLinkedTemplateId || undefined,
       origin: 'STAFF',
       linkedPrompt: `${newTitle.trim()}. ${newDesc.trim()}`.trim(),
       status: 'Свободна',
+      reviewStatus: 'NONE',
       createdBy: profile.nickname || 'Штаб',
       createdAtMs: Date.now(),
       updatedAtMs: Date.now(),
@@ -253,14 +300,21 @@ export function TasksHubScreen({
     setNewTitle('');
     setNewDesc('');
     setNewDue('');
+    setNewExactDateTime('');
+    setNewLinkedTemplateId('');
     setShowNewTask(false);
     onShowToast('Задача добавлена в ленту');
   };
 
   const changeTaskStatus = (task: SquadTask, nextStatus: TaskStatus, claimSelf = false) => {
+    if (nextStatus === 'Взял' && claimSelf && onClaimTask) {
+      onClaimTask(task);
+      return;
+    }
     onSaveTask({
       ...task,
       status: nextStatus,
+      reviewStatus: nextStatus === 'Свободна' ? 'NONE' : nextStatus === 'Готово' ? 'APPROVED' : task.reviewStatus,
       assigneeNickname:
         nextStatus === 'Свободна'
           ? ''
@@ -286,18 +340,21 @@ export function TasksHubScreen({
       description: ev.subtitle || `Подготовить текст и визуал к ${dateLabel}`,
       dueDateLabel: dateLabel,
       dueTimestampMs: new Date(calYear, ev.month - 1, ev.day).getTime(),
+      hasExactTime: false,
       origin: 'CALENDAR',
       calendarEventId: ev.id,
       linkedPrompt: isBday
         ? `Напиши поздравительный пост (${dateLabel}) для: ${ev.title} (${ev.subtitle}).`
         : `Напиши пост к дате ${dateLabel}: ${ev.title} (${ev.subtitle}).`,
       status: 'Свободна',
+      reviewStatus: 'NONE',
       createdBy: profile.nickname || 'Календарь',
       createdAtMs: Date.now(),
       updatedAtMs: Date.now(),
     };
     onSaveTask(newTask);
     onChangeSubTab('FEED');
+    setTaskFilter('FREE');
     setHighlightedTaskId(newTask.id);
     onShowToast('Задача создана из календаря');
   };
@@ -320,13 +377,257 @@ export function TasksHubScreen({
     onShowToast('Дата добавлена в календарь');
   };
 
+  const closeDetailModal = () => {
+    setDetailTaskId(null);
+    onClearFocusedTask?.();
+  };
+
+  const renderTaskDetailContent = (task: SquadTask, inlinePane = false) => {
+    const isMine =
+      task.assigneeProfileId === profile.profileId ||
+      (task.assigneeNickname && task.assigneeNickname === profile.nickname);
+
+    return (
+      <div className="space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold text-[#0BFF11]">
+              {task.status}
+              {task.dueDateLabel ? ` · до ${task.dueDateLabel}` : ''}
+            </p>
+            <h3 className="text-base font-extrabold text-white mt-0.5">{task.title}</h3>
+          </div>
+          {!inlinePane && (
+            <button
+              type="button"
+              onClick={closeDetailModal}
+              className="p-1.5 rounded-lg bg-[#151D22] text-[#A7B5BC]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {!isOnline && (
+          <div className="rounded-xl border border-[#FF009D]/40 bg-[#151D22] p-2.5 flex items-center gap-2 text-xs text-[#A7B5BC]">
+            <AlertCircle className="w-4 h-4 text-[#FF009D] shrink-0" />
+            <span>Вы офлайн: действие сохранится локально и отправится в Штаб при появлении сети.</span>
+          </div>
+        )}
+
+        {task.description && (
+          <p className="text-xs text-[#A7B5BC] leading-relaxed whitespace-pre-wrap">
+            {task.description}
+          </p>
+        )}
+
+        {task.assigneeNickname && (
+          <p className="text-xs text-white font-semibold">
+            Ответственный: <span className="text-[#0BFF11]">{task.assigneeNickname}</span>
+          </p>
+        )}
+
+        {task.reviewStatus === 'CHANGES_REQUESTED' && task.reviewerComment && (
+          <div className="rounded-xl border border-[#FF009D] bg-[#151D22] p-3 text-xs text-white space-y-1">
+            <p className="font-bold text-[#FF009D]">Нужны правки ({task.reviewedByNickname || 'Штаб'}):</p>
+            <p>{task.reviewerComment}</p>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (!inlinePane) closeDetailModal();
+              onOpenTaskInTemplate(task);
+            }}
+            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-xs font-bold text-white hover:border-[#01A824]"
+          >
+            <Layers className="w-4 h-4 text-[#0BFF11]" />
+            <span>Открыть шаблон</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!inlinePane) closeDetailModal();
+              onOpenTaskInAi(task);
+            }}
+            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-xs font-bold text-white hover:border-[#01A824]"
+          >
+            <Sparkles className="w-4 h-4 text-[#0BFF11]" />
+            <span>Написать текст</span>
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="block text-xs font-bold text-[#A7B5BC]">Ссылка на пост ВК (если уже опубликован)</label>
+          <div className="flex gap-2">
+            <input
+              type="url"
+              value={vkDraftUrl}
+              onChange={(e) => setVkDraftUrl(e.target.value)}
+              placeholder="https://vk.com/wall..."
+              className="flex-1 min-w-0 min-h-[42px] rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-xs text-white outline-none focus:border-[#0BFF11]"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                onSaveTask({ ...task, vkPostUrl: vkDraftUrl.trim(), updatedAtMs: Date.now() });
+                onShowToast('Ссылка на пост сохранена');
+              }}
+              className="rounded-xl border border-[#232F36] bg-[#151D22] px-3 text-xs font-bold text-[#0BFF11] shrink-0"
+            >
+              Сохранить
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-2.5 border-t border-[#232F36] pt-3">
+          {task.status === 'Свободна' && (
+            <button
+              type="button"
+              onClick={() => changeTaskStatus(task, 'Взял', true)}
+              className="w-full min-h-[48px] rounded-xl bg-[#0BFF11] py-3 text-sm font-extrabold text-[#070B0D]"
+            >
+              Взять задачу себе
+            </button>
+          )}
+
+          {(task.status === 'Взял' || task.status === 'В работе') &&
+            (isMine || isPrivileged) &&
+            task.reviewStatus !== 'PENDING_REVIEW' && (
+              <div className="space-y-2">
+                <textarea
+                  rows={2}
+                  value={submissionNote}
+                  onChange={(e) => setSubmissionNote(e.target.value)}
+                  placeholder="Комментарий к сдаче (что готово, что приложил)..."
+                  className="w-full rounded-xl border border-[#232F36] bg-[#151D22] p-2.5 text-xs text-white outline-none focus:border-[#0BFF11]"
+                />
+                <div className="grid grid-cols-1 @md:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onReviewTask) {
+                        onReviewTask(task, 'SUBMIT', submissionNote.trim(), vkDraftUrl.trim());
+                      } else {
+                        onSaveTask({
+                          ...task,
+                          status: 'В работе',
+                          reviewStatus: 'PENDING_REVIEW',
+                          submissionComment: submissionNote.trim() || undefined,
+                          submissionVersion: (task.submissionVersion || 0) + 1,
+                          submittedAtMs: Date.now(),
+                          vkPostUrl: vkDraftUrl.trim() || task.vkPostUrl,
+                          updatedAtMs: Date.now(),
+                        });
+                      }
+                    }}
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0BFF11] px-3 py-2 text-xs font-extrabold text-[#070B0D]"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Отправить на проверку</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => changeTaskStatus(task, 'Готово')}
+                    className="min-h-[44px] rounded-xl border border-[#01A824] bg-[#151D22] px-3 py-2 text-xs font-bold text-[#0BFF11]"
+                  >
+                    Отметить готовой
+                  </button>
+                </div>
+              </div>
+            )}
+
+          {isPrivileged && task.reviewStatus === 'PENDING_REVIEW' && (
+            <div className="rounded-xl border border-[#01A824] bg-[#151D22] p-3 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#0BFF11]">
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Проверка работы комсоставом</span>
+              </div>
+              {task.submissionComment && (
+                <p className="text-xs text-white bg-[#0E1417] rounded-lg p-2">
+                  {task.submissionComment}
+                </p>
+              )}
+              <textarea
+                rows={2}
+                value={reviewerNote}
+                onChange={(e) => setReviewerNote(e.target.value)}
+                placeholder="Комментарий (обязателен при возврате на доработку)"
+                className="w-full rounded-xl border border-[#232F36] bg-[#0E1417] p-2.5 text-xs text-white outline-none focus:border-[#0BFF11]"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onReviewTask) {
+                      onReviewTask(task, 'APPROVE', reviewerNote.trim());
+                    } else {
+                      onSaveTask({
+                        ...task,
+                        status: 'Готово',
+                        reviewStatus: 'APPROVED',
+                        reviewedByNickname: profile.nickname,
+                        reviewedAtMs: Date.now(),
+                        updatedAtMs: Date.now(),
+                      });
+                    }
+                  }}
+                  className="min-h-[42px] rounded-xl bg-[#0BFF11] py-2 text-xs font-extrabold text-[#070B0D]"
+                >
+                  Принять ✓
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!reviewerNote.trim()) {
+                      onShowToast('Напишите, что именно нужно поправить');
+                      return;
+                    }
+                    if (onReviewTask) {
+                      onReviewTask(task, 'CHANGES_REQUESTED', reviewerNote.trim());
+                    } else {
+                      onSaveTask({
+                        ...task,
+                        status: 'В работе',
+                        reviewStatus: 'CHANGES_REQUESTED',
+                        reviewerComment: reviewerNote.trim(),
+                        reviewedByNickname: profile.nickname,
+                        reviewedAtMs: Date.now(),
+                        updatedAtMs: Date.now(),
+                      });
+                    }
+                  }}
+                  className="min-h-[42px] rounded-xl border border-[#FF009D] bg-[#0E1417] py-2 text-xs font-bold text-[#FF009D]"
+                >
+                  На доработку
+                </button>
+              </div>
+            </div>
+          )}
+
+          {task.status !== 'Свободна' && (isMine || isPrivileged) && (
+            <button
+              type="button"
+              onClick={() => changeTaskStatus(task, 'Свободна')}
+              className="w-full min-h-[40px] rounded-xl border border-[#232F36] bg-[#151D22] py-2 text-xs font-semibold text-[#A7B5BC]"
+            >
+              Освободить задачу
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
-    <div className="px-3 py-3 space-y-3">
+    <div className="px-3 @md:px-5 @4xl:px-6 py-3.5 space-y-3.5 max-w-6xl mx-auto">
       {/* Sub-navigation + Refresh */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex-1 grid grid-cols-3 gap-1.5">
           {[
-            { id: 'FEED' as const, label: 'Лента' },
+            { id: 'FEED' as const, label: 'Задачи' },
             { id: 'CALENDAR' as const, label: 'Календарь' },
             { id: 'STAFF' as const, label: `Штаб (${roster.length})` },
           ].map((tab) => (
@@ -334,7 +635,7 @@ export function TasksHubScreen({
               key={tab.id}
               type="button"
               onClick={() => onChangeSubTab(tab.id)}
-              className={`rounded-xl py-2 text-xs font-bold transition ${
+              className={`min-h-[40px] rounded-xl py-2 text-xs font-bold transition ${
                 subTab === tab.id
                   ? 'bg-[#0BFF11] text-[#070B0D]'
                   : 'border border-[#232F36] bg-[#0E1417] text-[#A7B5BC] hover:text-white'
@@ -349,25 +650,26 @@ export function TasksHubScreen({
           type="button"
           onClick={onRefreshCloud}
           disabled={syncingCloud}
-          className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[#232F36] bg-[#0E1417] text-xs font-bold text-[#0BFF11] shrink-0 disabled:opacity-50"
+          className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[#232F36] bg-[#0E1417] text-xs font-bold text-[#0BFF11] shrink-0 disabled:opacity-50"
           title="Обновить с сервера"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${syncingCloud ? 'animate-spin' : ''}`} />
-          <span className="hidden sm:inline">Обновить</span>
+          <span className="hidden @md:inline">Обновить</span>
         </button>
       </div>
 
       {/* FEED SUBTAB */}
       {subTab === 'FEED' && (
         <div className="space-y-3">
+          {/* Primary Filters: Мои · Свободные · Все */}
           <div className="flex items-center justify-between gap-2">
-            <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-              {TASK_FILTERS.map((f) => (
+            <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+              {PRIMARY_FILTERS.map((f) => (
                 <button
                   key={f.id}
                   type="button"
                   onClick={() => setTaskFilter(f.id)}
-                  className={`shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                  className={`min-h-[38px] shrink-0 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
                     taskFilter === f.id
                       ? 'bg-[#151D22] border border-[#0BFF11] text-[#0BFF11]'
                       : 'border border-[#232F36] bg-[#0E1417] text-[#A7B5BC]'
@@ -382,7 +684,7 @@ export function TasksHubScreen({
               <button
                 type="button"
                 onClick={() => setShowNewTask(true)}
-                className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-[#0BFF11] px-3 py-1.5 text-xs font-extrabold text-[#070B0D]"
+                className="min-h-[38px] shrink-0 inline-flex items-center gap-1 rounded-xl bg-[#0BFF11] px-3 py-1.5 text-xs font-extrabold text-[#070B0D]"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Задача</span>
@@ -390,167 +692,191 @@ export function TasksHubScreen({
             )}
           </div>
 
-          {filteredTasks.length === 0 ? (
-            <div className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-8 text-center space-y-2">
-              <CheckCircle2 className="w-8 h-8 text-[#A7B5BC] mx-auto" />
-              <p className="text-sm font-bold text-white">Задач в этой категории нет</p>
-              <p className="text-xs text-[#A7B5BC]">
-                Ближайшие события за 7 дней из календаря появляются здесь автоматически.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {filteredTasks.map((task) => {
-                const isMine =
-                  task.assigneeProfileId === profile.profileId ||
-                  (!task.assigneeProfileId && task.assigneeNickname && task.assigneeNickname === profile.nickname);
-                const isCal = task.origin === 'CALENDAR';
-                const isHighlighted = highlightedTaskId === task.id;
+          {/* Secondary Status Row */}
+          <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+            {SECONDARY_FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setTaskFilter(f.id)}
+                className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                  taskFilter === f.id
+                    ? 'bg-[#151D22] border border-[#01A824] text-white'
+                    : 'border border-[#232F36] bg-[#0E1417] text-[#A7B5BC]'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
 
-                return (
-                  <div
-                    key={task.id}
-                    className={`rounded-2xl border bg-[#0E1417] p-3.5 space-y-2.5 transition ${
-                      isHighlighted ? 'border-[#0BFF11]' : 'border-[#232F36]'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#A7B5BC]">
-                            {isCal ? (
-                              <>
-                                <CalendarIcon className="w-3 h-3 text-[#0BFF11]" />
-                                <span>Календарь</span>
-                              </>
-                            ) : (
-                              <span>{task.origin === 'IDEA' ? 'Из идей' : 'Задача штаба'}</span>
-                            )}
-                          </span>
-                          {task.dueDateLabel && (
-                            <span className="text-[10px] font-mono font-bold text-[#0BFF11]">
-                              • {task.dueDateLabel}
-                            </span>
-                          )}
-                        </div>
-                        <h3 className="text-sm font-extrabold text-white leading-snug">{task.title}</h3>
-                      </div>
+          {/* Master-Detail Split View on Tablet Landscape (@4xl), single column + modal on Phone & Tablet Portrait */}
+          <div className="grid grid-cols-1 @4xl:grid-cols-[1fr_370px] gap-4 items-start">
+            <div>
+              {filteredTasks.length === 0 ? (
+                <div className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-7 text-center space-y-2.5">
+                  <CheckCircle2 className="w-8 h-8 text-[#A7B5BC] mx-auto" />
+                  <p className="text-sm font-bold text-white">
+                    {taskFilter === 'MY' ? 'У вас пока нет активных задач' : 'Задач в этой категории нет'}
+                  </p>
+                  <p className="text-xs text-[#A7B5BC]">
+                    {taskFilter === 'MY'
+                      ? 'Загляните во вкладку «Свободные», чтобы взять задачу или пост к дате из календаря.'
+                      : 'Ближайшие события за 7 дней из календаря появляются здесь автоматически.'}
+                  </p>
+                  {taskFilter === 'MY' && (
+                    <button
+                      type="button"
+                      onClick={() => setTaskFilter('FREE')}
+                      className="inline-flex items-center justify-center rounded-xl bg-[#0BFF11] px-4 py-2 text-xs font-extrabold text-[#070B0D]"
+                    >
+                      Посмотреть свободные задачи
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {filteredTasks.map((task) => {
+                    const isMine =
+                      task.assigneeProfileId === profile.profileId ||
+                      (task.assigneeNickname && task.assigneeNickname === profile.nickname);
+                    const isSelected = detailTaskId === task.id;
+                    const isHighlighted = highlightedTaskId === task.id;
+                    const reviewBadge = getReviewLabel(task);
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span
-                          className={`rounded-lg px-2 py-1 text-[10px] font-bold border ${
-                            task.status === 'Готово'
-                              ? 'border-[#01A824] bg-[#151D22] text-[#0BFF11]'
-                              : task.status === 'Свободна'
-                              ? 'border-[#232F36] bg-[#151D22] text-[#A7B5BC]'
-                              : 'border-[#FF009D] bg-[#151D22] text-[#FF009D]'
-                          }`}
+                    return (
+                      <div
+                        key={task.id}
+                        className={`rounded-2xl border p-3.5 space-y-2.5 transition ${
+                          isSelected
+                            ? 'border-[#0BFF11] bg-[#10191D]'
+                            : isHighlighted
+                            ? 'border-[#01A824] bg-[#0E1417]'
+                            : 'border-[#232F36] bg-[#0E1417]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setDetailTaskId(task.id)}
+                          className="w-full text-left space-y-1.5"
                         >
-                          {task.status}
-                        </span>
-                        {isPrivileged && (
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 space-y-1">
+                              <p className="text-[11px] font-bold text-[#A7B5BC] truncate">
+                                {task.origin === 'CALENDAR'
+                                  ? 'Календарь'
+                                  : task.origin === 'IDEA'
+                                  ? 'Из идей'
+                                  : 'Задача штаба'}
+                                {task.dueDateLabel ? ` · ${task.dueDateLabel}` : ''}
+                                {task.assigneeNickname ? ` · ${task.assigneeNickname}` : ''}
+                              </p>
+                              <h3 className="text-sm font-extrabold text-white leading-snug">{task.title}</h3>
+                            </div>
+
+                            <span
+                              className={`text-[11px] font-bold shrink-0 ${
+                                reviewBadge?.tone === 'pink'
+                                  ? 'text-[#FF009D]'
+                                  : reviewBadge?.tone === 'ok'
+                                  ? 'text-[#0BFF11]'
+                                  : reviewBadge?.tone === 'warn'
+                                  ? 'text-amber-300'
+                                  : task.status === 'Свободна'
+                                  ? 'text-[#A7B5BC]'
+                                  : 'text-[#0BFF11]'
+                              }`}
+                            >
+                              {reviewBadge ? reviewBadge.text : task.status}
+                            </span>
+                          </div>
+
+                          {task.description && (
+                            <p className="text-xs text-[#A7B5BC] leading-relaxed line-clamp-2">{task.description}</p>
+                          )}
+                        </button>
+
+                        {task.reviewStatus === 'CHANGES_REQUESTED' && task.reviewerComment && (
+                          <div className="rounded-xl border border-[#FF009D]/50 bg-[#151D22] p-2.5 text-xs text-white">
+                            <span className="font-bold text-[#FF009D]">Комментарий Штаба: </span>
+                            {task.reviewerComment}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          {task.status === 'Свободна' && (
+                            <button
+                              type="button"
+                              onClick={() => changeTaskStatus(task, 'Взял', true)}
+                              className="min-h-[38px] rounded-xl bg-[#0BFF11] px-3.5 py-1.5 text-xs font-extrabold text-[#070B0D]"
+                            >
+                              Взять задачу
+                            </button>
+                          )}
+                          {(task.status === 'Взял' || task.status === 'В работе') && (isMine || isPrivileged) && (
+                            <button
+                              type="button"
+                              onClick={() => setDetailTaskId(task.id)}
+                              className="min-h-[38px] rounded-xl bg-[#0BFF11] px-3 py-1.5 text-xs font-extrabold text-[#070B0D]"
+                            >
+                              Открыть и сдать
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => onDeleteTask(task.id)}
-                            className="p-1.5 rounded-lg text-[#A7B5BC] hover:text-[#FF009D]"
-                            aria-label="Удалить задачу"
+                            onClick={() => onOpenTaskInTemplate(task)}
+                            className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-xs font-bold text-white hover:border-[#01A824]"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Layers className="w-3.5 h-3.5 text-[#0BFF11]" />
+                            <span>Шаблон</span>
                           </button>
-                        )}
+                          <button
+                            type="button"
+                            onClick={() => onOpenTaskInAi(task)}
+                            className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-xs font-bold text-white hover:border-[#01A824]"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 text-[#0BFF11]" />
+                            <span>Текст</span>
+                          </button>
+                          {isPrivileged && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteTask(task.id)}
+                              className="ml-auto p-2 rounded-lg text-[#A7B5BC] hover:text-[#FF009D]"
+                              aria-label="Удалить задачу"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-
-                    {task.description && (
-                      <p className="text-xs text-[#A7B5BC] leading-relaxed">{task.description}</p>
-                    )}
-
-                    {task.assigneeNickname && (
-                      <p className="text-[11px] font-semibold text-white">
-                        Ответственный: <span className="text-[#0BFF11]">{task.assigneeNickname}</span>
-                      </p>
-                    )}
-
-                    {safeExternalUrl(task.vkPostUrl) && (
-                      <a
-                        href={safeExternalUrl(task.vkPostUrl)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1 text-[11px] font-bold text-[#0BFF11]"
-                      >
-                        <span>Пост в ВК</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )}
-
-                    {/* Action buttons */}
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                      {task.status === 'Свободна' && (
-                        <button
-                          type="button"
-                          onClick={() => changeTaskStatus(task, 'Взял', true)}
-                          className="rounded-xl bg-[#0BFF11] px-3 py-1.5 text-xs font-extrabold text-[#070B0D]"
-                        >
-                          Взять задачу
-                        </button>
-                      )}
-                      {task.status === 'Взял' && (isMine || isPrivileged) && (
-                        <button
-                          type="button"
-                          onClick={() => changeTaskStatus(task, 'В работе')}
-                          className="rounded-xl bg-[#0BFF11] px-3 py-1.5 text-xs font-extrabold text-[#070B0D]"
-                        >
-                          В работу
-                        </button>
-                      )}
-                      {(task.status === 'Взял' || task.status === 'В работе') && (isMine || isPrivileged) && (
-                        <button
-                          type="button"
-                          onClick={() => changeTaskStatus(task, 'Готово')}
-                          className="rounded-xl border border-[#01A824] bg-[#151D22] px-3 py-1.5 text-xs font-bold text-[#0BFF11]"
-                        >
-                          Готово ✓
-                        </button>
-                      )}
-                      {task.status !== 'Свободна' && (isMine || isPrivileged) && (
-                        <button
-                          type="button"
-                          onClick={() => changeTaskStatus(task, 'Свободна')}
-                          className="rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-xs font-semibold text-[#A7B5BC]"
-                        >
-                          Освободить
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => onOpenTaskInTemplate(task)}
-                        className="inline-flex items-center gap-1 rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-xs font-bold text-white hover:border-[#01A824]"
-                      >
-                        <Layers className="w-3.5 h-3.5 text-[#0BFF11]" />
-                        <span>В шаблон</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onOpenTaskInAi(task)}
-                        className="inline-flex items-center gap-1 rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-xs font-bold text-white hover:border-[#01A824]"
-                      >
-                        <Sparkles className="w-3.5 h-3.5 text-[#0BFF11]" />
-                        <span>Текст в ИИ</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          )}
+
+            {/* Right Pane on Tablet Landscape (@4xl): Sticky Task Details & Review */}
+            <aside className="hidden @4xl:block sticky top-4 rounded-2xl border border-[#232F36] bg-[#0E1417] p-5">
+              {detailTask ? (
+                renderTaskDetailContent(detailTask, true)
+              ) : (
+                <div className="py-10 text-center space-y-2">
+                  <CheckCircle2 className="w-8 h-8 text-[#0BFF11]/70 mx-auto" />
+                  <p className="text-sm font-bold text-white">Детали и проверка задачи</p>
+                  <p className="text-xs text-[#A7B5BC] leading-relaxed">
+                    Выберите любую карточку слева, чтобы прикрепить ссылку на пост ВК, открыть шаблон или отправить работу в Штаб.
+                  </p>
+                </div>
+              )}
+            </aside>
+          </div>
         </div>
       )}
 
       {/* CALENDAR SUBTAB */}
       {subTab === 'CALENDAR' && (
-        <div className="space-y-3">
+        <div className="grid grid-cols-1 @4xl:grid-cols-[350px_1fr] gap-4 items-start">
           <div className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-3.5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <button
@@ -603,7 +929,6 @@ export function TasksHubScreen({
               </div>
             </div>
 
-            {/* Weekdays header */}
             <div className="grid grid-cols-7 gap-1 text-center">
               {WEEKDAYS_SHORT.map((wd) => (
                 <div key={wd} className="text-[10px] font-bold text-[#A7B5BC] py-1">
@@ -652,7 +977,6 @@ export function TasksHubScreen({
             </div>
           </div>
 
-          {/* Events list for selected day or whole month */}
           <div className="space-y-2">
             {(selectedDay ? monthEvents.filter((e) => e.day === selectedDay) : monthEvents).map((ev) => {
               const meta = CATEGORY_META[ev.category] || CATEGORY_META.CUSTOM;
@@ -662,14 +986,12 @@ export function TasksHubScreen({
                   key={ev.id}
                   className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-3.5 space-y-2"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-[11px] font-mono font-bold text-[#0BFF11]">
-                        {dateLabel} • {meta.badge}
-                      </p>
-                      <h4 className="text-sm font-extrabold text-white">{ev.title}</h4>
-                      {ev.subtitle && <p className="text-xs text-[#A7B5BC]">{ev.subtitle}</p>}
-                    </div>
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-mono font-bold text-[#0BFF11]">
+                      {dateLabel} · {meta.badge}
+                    </p>
+                    <h4 className="text-sm font-extrabold text-white">{ev.title}</h4>
+                    {ev.subtitle && <p className="text-xs text-[#A7B5BC]">{ev.subtitle}</p>}
                   </div>
                   <div className="flex gap-2">
                     <button
@@ -722,16 +1044,13 @@ export function TasksHubScreen({
       {/* STAFF SUBTAB */}
       {subTab === 'STAFF' && (
         <div className="space-y-3">
-          {/* Admin-only Activity Rating ("Активность отряда") */}
-          {profile.role === 'ADMIN' && (
+          {/* Stage 10: Staff Workload Summary ONLY for Admin / Trusted (NO competition leaderboard for fighters) */}
+          {isPrivileged && (
             <div className="rounded-2xl border border-[#01A824] bg-[#0E1417] p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Trophy className="w-4 h-4 text-[#0BFF11]" />
-                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#0BFF11]">
-                    Рейтинг активности отряда (только Админ)
-                  </h3>
-                </div>
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#0BFF11]">
+                  Нагрузка Штаба (для комсостава)
+                </h3>
                 <button
                   type="button"
                   onClick={onRefreshCloud}
@@ -742,26 +1061,18 @@ export function TasksHubScreen({
                   <span>Обновить</span>
                 </button>
               </div>
-              {activityStats.length === 0 ? (
-                <p className="text-xs text-[#A7B5BC]">
-                  Статистика появится после первых взятых и выполненных задач.
-                </p>
+              {staffWorkloadSummary.length === 0 ? (
+                <p className="text-xs text-[#A7B5BC]">Нет активных назначений.</p>
               ) : (
                 <div className="space-y-1.5">
-                  {activityStats.map((row, idx) => (
+                  {staffWorkloadSummary.map((row) => (
                     <div
                       key={row.nickname}
                       className="flex items-center justify-between gap-2 rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2"
                     >
-                      <span className="text-xs font-bold text-white truncate">
-                        {idx + 1}. {row.nickname}
-                      </span>
-                      <span
-                        className={`text-[11px] font-mono shrink-0 ${
-                          row.doneCount > 0 ? 'text-[#0BFF11] font-bold' : 'text-[#A7B5BC]'
-                        }`}
-                      >
-                        Готово: {row.doneCount} • В работе: {row.activeCount}
+                      <span className="text-xs font-bold text-white truncate">{row.nickname}</span>
+                      <span className="text-[11px] font-mono shrink-0 text-[#A7B5BC]">
+                        В работе: {row.activeCount} · На проверке: {row.reviewCount} · Готово: {row.doneCount}
                       </span>
                     </div>
                   ))}
@@ -775,7 +1086,7 @@ export function TasksHubScreen({
               <button
                 type="button"
                 onClick={onOpenInviteQr}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-[#0BFF11] py-2.5 px-3 text-xs font-extrabold text-[#070B0D]"
+                className="min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl bg-[#0BFF11] py-2.5 px-3 text-xs font-extrabold text-[#070B0D]"
               >
                 <QrCode className="w-4 h-4 shrink-0" />
                 <span>Пригласить (QR)</span>
@@ -789,7 +1100,7 @@ export function TasksHubScreen({
                     setPresetEmoji(AVATAR_EMOJIS.find((em) => !takenRosterEmojis.has(em)) || AVATAR_EMOJIS[0]);
                     setShowPresetQrModal(true);
                   }}
-                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[#01A824] bg-[#151D22] py-2.5 px-3 text-xs font-extrabold text-[#0BFF11]"
+                  className="min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl border border-[#01A824] bg-[#151D22] py-2.5 px-3 text-xs font-extrabold text-[#0BFF11]"
                 >
                   <UserPlus className="w-4 h-4 shrink-0" />
                   <span>Выдать аккаунт QR</span>
@@ -803,33 +1114,20 @@ export function TasksHubScreen({
               <Users className="w-8 h-8 text-[#A7B5BC] mx-auto" />
               <p className="text-sm font-bold text-white">Список Штаба пока пуст</p>
               <p className="text-xs text-[#A7B5BC]">
-                Нажмите «Обновить» или сохраните свой профиль для появления в облаке отряда.
+                Нажмите «Обновить» или сохраните свой профиль для синхронизации.
               </p>
             </div>
           ) : (
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between rounded-xl border border-[#232F36] bg-[#0E1417] px-3.5 py-2">
-                <div className="inline-flex items-center gap-2 text-xs font-bold text-white">
-                  <span
-                    className={`w-2 h-2 rounded-full ${
-                      onlineCount > 0 ? 'bg-[#0BFF11]' : 'bg-[#232F36]'
-                    }`}
-                  />
-                  <span>Сейчас онлайн: {onlineCount}</span>
-                </div>
-                <span className="text-[11px] text-[#A7B5BC]">Всего: {roster.length}</span>
-              </div>
-
+            <div className="grid grid-cols-1 @2xl:grid-cols-2 gap-3">
               {roster.map((member) => {
                 const decryptedPhone = decryptPhoneFromCloud(member.phoneEncrypted);
-                const presence = formatMemberPresence(member.lastSeenMillis, clockNowMs);
                 const memberTasks = tasks.filter(
                   (t) =>
                     t.status !== 'Готово' &&
                     (t.assigneeProfileId === member.profileId ||
-                      (!t.assigneeProfileId && t.assigneeNickname && t.assigneeNickname === member.nickname))
+                      (t.assigneeNickname && t.assigneeNickname === member.nickname))
                 );
-                const isSelf = member.profileId === profile.profileId;
+                const isSelf = member.profileId === profile.profileId || member.nickname === profile.nickname;
                 const deviceCount = Math.max(1, member.linkedDeviceIds?.length || 1);
 
                 return (
@@ -854,26 +1152,10 @@ export function TasksHubScreen({
                         )}
 
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <p className="text-sm font-extrabold text-white truncate">
-                              {member.nickname}
-                              {isSelf ? ' (Вы)' : ''}
-                            </p>
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold shrink-0 ${
-                                presence.kind === 'online'
-                                  ? 'bg-[#01A824]/20 text-[#0BFF11]'
-                                  : presence.kind === 'recent'
-                                  ? 'bg-[#151D22] text-white'
-                                  : 'bg-[#151D22] text-[#A7B5BC]'
-                              }`}
-                            >
-                              {presence.kind === 'online' && (
-                                <span className="w-1.5 h-1.5 rounded-full bg-[#0BFF11]" />
-                              )}
-                              <span>{presence.label}</span>
-                            </span>
-                          </div>
+                          <p className="text-sm font-extrabold text-white truncate">
+                            {member.nickname}
+                            {isSelf ? ' (Вы)' : ''}
+                          </p>
                           <p className="text-[11px] text-[#A7B5BC]">
                             <span
                               className={
@@ -886,8 +1168,8 @@ export function TasksHubScreen({
                             >
                               {ROLE_LABELS[member.role]}
                             </span>
-                            {deviceCount > 1 ? ` • ${deviceCount} устр.` : ''}
-                            {member.isBlocked ? ' • Заблокирован' : ''}
+                            {deviceCount > 1 ? ` · ${deviceCount} устр.` : ''}
+                            {member.isBlocked ? ' · Заблокирован' : ''}
                           </p>
                         </div>
                       </div>
@@ -897,20 +1179,18 @@ export function TasksHubScreen({
                           type="button"
                           onClick={() => onOpenMemberTransferQr(member)}
                           className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1.5 text-[11px] font-bold text-[#0BFF11] shrink-0 hover:border-[#01A824]"
-                          title="Выдать QR-код для переноса этого аккаунта на новое устройство"
                         >
                           <QrCode className="w-3.5 h-3.5" />
-                          <span>QR аккаунта</span>
+                          <span>QR</span>
                         </button>
                       )}
                     </div>
 
-                    {/* Contacts: VK + Decrypted Clickable Phone */}
-                    {(safeExternalUrl(member.vkUrl) || safePhoneUrl(decryptedPhone)) && (
+                    {(member.vkUrl || decryptedPhone) && (
                       <div className="flex flex-wrap gap-2">
-                        {safeExternalUrl(member.vkUrl) && (
+                        {member.vkUrl && (
                           <a
-                            href={safeExternalUrl(member.vkUrl)}
+                            href={member.vkUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1 text-xs font-bold text-[#0BFF11]"
@@ -919,9 +1199,9 @@ export function TasksHubScreen({
                             <ExternalLink className="w-3 h-3" />
                           </a>
                         )}
-                        {safePhoneUrl(decryptedPhone) && (
+                        {decryptedPhone && (
                           <a
-                            href={safePhoneUrl(decryptedPhone)}
+                            href={`tel:${decryptedPhone.replace(/[^+\d]/g, '')}`}
                             className="inline-flex items-center gap-1 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-1 text-xs font-bold text-white"
                           >
                             <Phone className="w-3 h-3 text-[#0BFF11]" />
@@ -931,10 +1211,9 @@ export function TasksHubScreen({
                       </div>
                     )}
 
-                    {/* Clickable active tasks taken by this member */}
                     {memberTasks.length > 0 && (
                       <div className="space-y-1">
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#A7B5BC]">
+                        <p className="text-[11px] font-bold text-[#A7B5BC]">
                           Взятые задачи ({memberTasks.length}):
                         </p>
                         <div className="flex flex-wrap gap-1.5">
@@ -944,6 +1223,7 @@ export function TasksHubScreen({
                               type="button"
                               onClick={() => {
                                 setHighlightedTaskId(mt.id);
+                                setDetailTaskId(mt.id);
                                 setTaskFilter('ALL');
                                 onChangeSubTab('FEED');
                               }}
@@ -956,7 +1236,6 @@ export function TasksHubScreen({
                       </div>
                     )}
 
-                    {/* Admin Role & Access Controls */}
                     {profile.role === 'ADMIN' && !isSelf && (
                       <div className="border-t border-[#232F36] pt-2.5 flex flex-wrap gap-1.5">
                         <button
@@ -1011,12 +1290,21 @@ export function TasksHubScreen({
         </div>
       )}
 
+      {/* Stage 09 & 11: Task Detail & Review Modal for Phone & Tablet Portrait (< 896px) */}
+      {detailTask && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end @md:items-center justify-center p-0 @md:p-4 @4xl:hidden">
+          <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl @md:rounded-2xl border border-[#232F36] bg-[#0E1417] p-5">
+            {renderTaskDetailContent(detailTask, false)}
+          </div>
+        </div>
+      )}
+
       {/* New Task Modal */}
       {showNewTask && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={handleCreateTask}
-            className="w-full max-w-sm rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-3.5"
+            className="w-full max-w-sm rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-3"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold text-white">Новая задача в ленту</h3>
@@ -1033,7 +1321,7 @@ export function TasksHubScreen({
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
               placeholder="Название поста или съёмки *"
-              className="w-full rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2.5 text-sm text-white outline-none focus:border-[#0BFF11]"
+              className="w-full min-h-[42px] rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-sm text-white outline-none focus:border-[#0BFF11]"
             />
             <textarea
               rows={3}
@@ -1046,12 +1334,42 @@ export function TasksHubScreen({
               type="text"
               value={newDue}
               onChange={(e) => setNewDue(e.target.value)}
-              placeholder="Дедлайн (например: 25.04 или до пятницы)"
-              className="w-full rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-sm text-white outline-none focus:border-[#0BFF11]"
+              placeholder="Подпись дедлайна (например: 25.04)"
+              className="w-full min-h-[42px] rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-sm text-white outline-none focus:border-[#0BFF11]"
             />
+            <div>
+              <label className="block text-[11px] font-bold text-[#A7B5BC] mb-1">
+                Точное время (для push за 24ч и 2ч)
+              </label>
+              <input
+                type="datetime-local"
+                value={newExactDateTime}
+                onChange={(e) => setNewExactDateTime(e.target.value)}
+                className="w-full min-h-[42px] rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-xs text-white outline-none focus:border-[#0BFF11]"
+              />
+            </div>
+            {allTemplates.length > 0 && (
+              <div>
+                <label className="block text-[11px] font-bold text-[#A7B5BC] mb-1">
+                  Рекомендуемый шаблон (необязательно)
+                </label>
+                <select
+                  value={newLinkedTemplateId}
+                  onChange={(e) => setNewLinkedTemplateId(e.target.value)}
+                  className="w-full min-h-[42px] rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-xs text-white outline-none"
+                >
+                  <option value="">Выберет боец</option>
+                  {allTemplates.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <button
               type="submit"
-              className="w-full rounded-xl bg-[#0BFF11] py-2.5 text-sm font-extrabold text-[#070B0D]"
+              className="w-full min-h-[44px] rounded-xl bg-[#0BFF11] py-2.5 text-sm font-extrabold text-[#070B0D]"
             >
               Опубликовать задачу
             </button>
@@ -1130,7 +1448,7 @@ export function TasksHubScreen({
               <h3 className="text-sm font-extrabold text-white">Передать права Админа?</h3>
             </div>
             <p className="text-xs text-[#A7B5BC] leading-relaxed">
-              Боец <strong className="text-white">{confirmAdminTarget.nickname}</strong> получит полные права Админа пресс-центра (управление ролями, доступом и публикацией).
+              Боец <strong className="text-white">{confirmAdminTarget.nickname}</strong> получит полные права Админа пресс-центра.
             </p>
             <div className="flex gap-2">
               <button
@@ -1145,7 +1463,7 @@ export function TasksHubScreen({
                 onClick={() => {
                   onUpdateRosterMember(confirmAdminTarget.profileId, { role: 'ADMIN' });
                   setConfirmAdminTarget(null);
-
+                  onShowToast(`Права Админа выданы: ${confirmAdminTarget.nickname}`);
                 }}
                 className="flex-1 rounded-xl bg-[#FF009D] py-2.5 text-xs font-extrabold text-white"
               >
@@ -1165,7 +1483,7 @@ export function TasksHubScreen({
               <h3 className="text-sm font-extrabold text-white">Удалить бойца из Штаба?</h3>
             </div>
             <p className="text-xs text-[#A7B5BC] leading-relaxed">
-              Пользователь <strong className="text-white">{confirmDeleteUser.nickname}</strong> будет удалён из списка отряда в облаке и освободит свой эмодзи-аватар.
+              Пользователь <strong className="text-white">{confirmDeleteUser.nickname}</strong> будет удалён из списка отряда в облаке и освободит свой эмодзи-атар.
             </p>
             <div className="flex gap-2">
               <button
@@ -1189,6 +1507,7 @@ export function TasksHubScreen({
           </div>
         </div>
       )}
+
       {/* Admin Create & Handover Account QR Modal */}
       {showPresetQrModal && (
         <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
@@ -1201,7 +1520,7 @@ export function TasksHubScreen({
                 return;
               }
               if (presetNickTaken) {
-                onShowToast(`Позывной «${presetNickTaken.nickname}» уже занят — выдайте QR прямо с его карточки в Штабе`);
+                onShowToast(`Позывной «${presetNickTaken.nickname}» уже занят — выдайте QR прямо с его карточки`);
                 return;
               }
               const newMember: RosterMember = {
@@ -1232,10 +1551,6 @@ export function TasksHubScreen({
               </button>
             </div>
 
-            <p className="text-[11px] text-[#A7B5BC] leading-relaxed">
-              Если боец уже есть в списке выше — нажмите <strong className="text-white">«QR аккаунта»</strong> на его карточке. Здесь можно создать новый именной аккаунт и сразу передать по QR.
-            </p>
-
             <div>
               <label className="block text-xs font-bold text-[#A7B5BC] mb-1">Позывной / Имя *</label>
               <input
@@ -1247,15 +1562,10 @@ export function TasksHubScreen({
                   presetNickTaken ? 'border-[#FF009D]' : 'border-[#232F36] focus:border-[#0BFF11]'
                 }`}
               />
-              {presetNickTaken && (
-                <p className="text-[11px] text-[#FF009D] mt-1">
-                  Такой позывной уже есть в Штабе — выдайте ему QR с его карточки.
-                </p>
-              )}
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-[#A7B5BC] mb-1">Роль в иерархии</label>
+              <label className="block text-xs font-bold text-[#A7B5BC] mb-1">Роль</label>
               <div className="grid grid-cols-3 gap-1.5">
                 {[
                   { id: 'MEMBER' as const, label: 'Боец' },
