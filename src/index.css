@@ -232,3 +232,121 @@
   .tablet-shell .mobile-dock button { gap: 2px; }
   .tablet-shell .mobile-dock svg { width: 21px; height: 21px; }
 }
+
+
+/* Motorola Razr 60 Ultra external cover screen (411x352 cropped / 411x485 full).
+   Fully isolated so phone (.mobile-dock), tablet (.tablet-shell), and desktop are untouched. */
+.cover-shell {
+  --cover-rail: 56px;
+  --cover-inset: 8px;
+  --cover-cam-h: 0px;
+  --cover-cam-top: 0px;
+  --dock-gap: var(--cover-cam-h);
+  position: relative;
+  min-height: 100dvh;
+}
+
+.cover-shell[data-cam-corner="bottom-right"] {
+  --cover-cam-h: max(133px, env(safe-area-inset-bottom, 0px));
+}
+
+.cover-shell[data-cam-corner="top-left"] {
+  --cover-cam-top: max(133px, env(safe-area-inset-top, 0px));
+}
+
+.cover-shell[data-side="left"] {
+  padding-left: calc(var(--cover-rail) + var(--cover-inset) * 2 + env(safe-area-inset-left, 0px));
+}
+
+.cover-shell[data-side="right"] {
+  padding-right: calc(var(--cover-rail) + var(--cover-inset) * 2 + env(safe-area-inset-right, 0px));
+}
+
+.cover-shell > .flex-1 > header {
+  padding: 6px 10px;
+  padding-top: calc(var(--cover-cam-top) + 6px);
+}
+
+.cover-shell > .flex-1 > header p {
+  display: none;
+}
+
+.cover-shell > .flex-1 > main {
+  padding-bottom: calc(var(--cover-cam-h) + 14px);
+}
+
+/* Transform existing 4-tab .mobile-dock into vertical pill rail on cover screen */
+.cover-shell .mobile-dock {
+  inset: 8px auto 8px auto;
+  transform: none;
+  margin: 0;
+  width: var(--cover-rail);
+  height: auto;
+  max-height: calc(100dvh - 16px);
+  padding: 5px;
+  border-radius: 999px;
+}
+
+.cover-shell[data-side="left"] .mobile-dock {
+  left: calc(var(--cover-inset) + env(safe-area-inset-left, 0px));
+}
+
+.cover-shell[data-side="right"] .mobile-dock {
+  right: calc(var(--cover-inset) + env(safe-area-inset-right, 0px));
+}
+
+.cover-shell .mobile-dock-track {
+  flex-direction: column;
+  height: 100%;
+}
+
+.cover-shell .mobile-dock-track::before {
+  width: 100%;
+  height: 25%;
+  transform: translateY(var(--dock-offset));
+}
+
+.cover-shell .mobile-dock button {
+  min-height: 44px;
+  gap: 2px;
+}
+
+.cover-shell .mobile-dock button svg {
+  width: 18px;
+  height: 18px;
+}
+
+.cover-shell .mobile-dock button span {
+  font-size: 7.5px;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+
+/* Keep modals, editor, and PIN login screen clear of camera lenses */
+.cover-shell .sheet-panel {
+  max-height: calc(100dvh - var(--cover-cam-h) - var(--cover-cam-top) - 16px);
+  margin-top: var(--cover-cam-top);
+  margin-bottom: var(--cover-cam-h);
+}
+
+.cover-editor-shell[data-cam-corner="bottom-right"],
+.cover-auth-shell[data-cam-corner="bottom-right"] {
+  padding-bottom: max(133px, env(safe-area-inset-bottom, 0px));
+}
+
+.cover-editor-shell[data-cam-corner="top-left"],
+.cover-auth-shell[data-cam-corner="top-left"] {
+  padding-top: max(133px, env(safe-area-inset-top, 0px));
+}
+
+.cover-aod {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: #000000;
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 20px;
+}

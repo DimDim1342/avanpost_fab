@@ -40,6 +40,7 @@ import {
   useSWUpdate,
 } from './hooks/usePWA';
 import { useViewportMode } from './hooks/useViewportMode';
+import { CoverAoDOverlay, type CoverCameraCorner } from './components/CoverAoDOverlay';
 import { createInitialEditorState } from './lib/canvasEditor';
 import {
   buildSystemAndDeadlineAlerts,
@@ -210,6 +211,7 @@ export function App() {
   // Modals & UI feedback
   const [syncingCloud, setSyncingCloud] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [coverAodOpen, setCoverAodOpen] = useState(false);
   const [showNotifModal, setShowNotifModal] = useState(false);
   const [showAccessModal, setShowAccessModal] = useState(false);
 
@@ -1025,8 +1027,43 @@ export function App() {
   ];
 
   const desktopSidebar = viewport.width >= 1200 && navigator.maxTouchPoints === 0;
-  const tabletDock = !viewport.isPhone && !desktopSidebar;
-  const dockSide = settings.tabletDockSide === 'left' ? 'left' : 'right';
+  const coverDock = viewport.isCoverScreen && !desktopSidebar;
+  const tabletDock = !viewport.isPhone && !coverDock && !desktopSidebar;
+  const coverCameraCorner: CoverCameraCorner = settings.coverCameraCorner
+    ? settings.coverCameraCorner
+    : viewport.isCoverFull
+      ? 'bottom-right'
+      : 'none';
+  const coverDockSide: 'left' | 'right' = settings.coverDockSide
+    ? settings.coverDockSide
+    : coverCameraCorner === 'bottom-right'
+      ? 'left'
+      : 'right';
+  const dockSide = coverDock
+    ? coverDockSide
+    : settings.tabletDockSide === 'left'
+      ? 'left'
+      : 'right';
+  const nextCoverTask = useMemo(() => {
+    const active = tasks.filter((t) => t.status !== 'Готово' && t.assigneeProfileId === profile.profileId);
+    return active[0] || tasks.find((t) => t.status === 'Свободна') || null;
+  }, [tasks, profile.profileId]);
+
+  useEffect(() => {
+    if (!coverDock || !settings.coverAodEnabled || coverAodOpen || !profile.unlocked || editorState) return;
+    let timer = window.setTimeout(() => setCoverAodOpen(true), 60_000);
+    const reset = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setCoverAodOpen(true), 60_000);
+    };
+    window.addEventListener('pointerdown', reset, { passive: true });
+    window.addEventListener('keydown', reset, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pointerdown', reset);
+      window.removeEventListener('keydown', reset);
+    };
+  }, [coverDock, settings.coverAodEnabled, coverAodOpen, profile.unlocked, editorState]);
   const badgeCount = unreadCount + syncQueue.length;
 
   return (
@@ -1036,7 +1073,9 @@ export function App() {
           Загрузка Аванпоста...
         </div>
       ) : !profile.unlocked || sessionStatus === 'SIGNED_OUT' || sessionStatus === 'EXPIRED' ? (
-        <AuthGateScreen profile={profile} onUnlock={handleSaveProfile} />
+        <div className={coverDock ? 'cover-auth-shell' : undefined} data-cam-corner={coverDock ? coverCameraCorner : undefined}>
+          <AuthGateScreen profile={profile} onUnlock={handleSaveProfile} />
+        </div>
       ) : profile.isBlocked && profile.role !== 'ADMIN' ? (
         <div className="min-h-dvh bg-[#070B0D] text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
           <ShieldAlert className="w-12 h-12 text-[#FF009D]" />
@@ -1053,7 +1092,7 @@ export function App() {
           </button>
         </div>
       ) : editorState ? (
-        <>
+        <div className={coverDock ? 'cover-editor-shell' : undefined} data-cam-corner={coverDock ? coverCameraCorner : undefined}>
           <CollageEditor
             editorState={editorState}
             isLiteMode={settings.isLiteMode}
@@ -1121,17 +1160,24 @@ export function App() {
             onShowToast={showToast}
           />
           {toastMsg && (
-            <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 rounded-xl border border-[#0BFF11] bg-[#0E1417] px-4 py-2 text-xs font-bold text-white shadow-2xl">
+            <div
+              className={`fixed left-1/2 -translate-x-1/2 z-50 rounded-xl border border-[#0BFF11] bg-[#0E1417] px-4 py-2 text-xs font-bold text-white shadow-2xl ${
+                coverDock && coverCameraCorner === 'bottom-right' ? 'bottom-[142px]' : 'bottom-5'
+              }`}
+            >
               {toastMsg}
             </div>
           )}
-        </>
+        </div>
       ) : (
         <div
-          data-side={tabletDock ? dockSide : undefined}
-          className={viewport.isPhone
-            ? 'min-h-dvh flex flex-col [--dock-gap:calc(86px+env(safe-area-inset-bottom))]'
-            : tabletDock ? 'tablet-shell min-h-dvh flex' : 'min-h-dvh flex'}
+          data-side={coverDock || tabletDock ? dockSide : undefined}
+          data-cam-corner={coverDock ? coverCameraCorner : undefined}
+          className={coverDock
+            ? 'cover-shell min-h-dvh flex flex-col'
+            : viewport.isPhone
+              ? 'min-h-dvh flex flex-col [--dock-gap:calc(86px+env(safe-area-inset-bottom))]'
+              : tabletDock ? 'tablet-shell min-h-dvh flex' : 'min-h-dvh flex'}
         >
           {desktopSidebar && (
             <aside className="w-[228px] shrink-0 sticky top-0 h-dvh border-r border-[#232F36] bg-[#0E1417] flex flex-col justify-between p-3 z-30">
@@ -1905,8 +1951,22 @@ export function App() {
 
       {showProfileModal && (
         <ProfileModal
-          dockSide={tabletDock ? dockSide : undefined}
-          onDockSideChange={tabletDockSide => setSettings(prev => ({ ...prev, tabletDockSide }))}
+          dockSide={coverDock || tabletDock ? dockSide : undefined}
+          onDockSideChange={(side) =>
+            setSettings((prev) =>
+              coverDock ? { ...prev, coverDockSide: side } : { ...prev, tabletDockSide: side }
+            )
+          }
+          coverMode={coverDock}
+          coverCameraCorner={coverCameraCorner}
+          onCoverCameraCornerChange={(corner) =>
+            setSettings((prev) => ({ ...prev, coverCameraCorner: corner }))
+          }
+          coverAodEnabled={settings.coverAodEnabled}
+          onCoverAodEnabledChange={(next) =>
+            setSettings((prev) => ({ ...prev, coverAodEnabled: next }))
+          }
+          onOpenCoverAod={() => setCoverAodOpen(true)}
           profile={profile}
           roster={roster}
           syncingCloud={syncingCloud}
@@ -2057,10 +2117,26 @@ export function App() {
         />
       )}
 
+      <CoverAoDOverlay
+        open={coverDock && coverAodOpen}
+        cameraCorner={coverCameraCorner}
+        nextTaskTitle={nextCoverTask?.title}
+        nextTaskDue={nextCoverTask?.dueDateLabel}
+        unreadCount={badgeCount}
+        onWake={() => setCoverAodOpen(false)}
+        onOpenTasks={() => {
+          setCoverAodOpen(false);
+          setActiveTab('TASKS');
+        }}
+      />
       {toastMsg && !editorState && (
         <div
           className={`fixed left-1/2 -translate-x-1/2 z-50 rounded-xl border border-[#0BFF11] bg-[#0E1417] px-4 py-2 text-xs font-bold text-white shadow-2xl whitespace-nowrap max-w-[90vw] truncate ${
-            viewport.isPhone ? 'bottom-[calc(90px+env(safe-area-inset-bottom))]' : 'bottom-5'
+            coverDock && coverCameraCorner === 'bottom-right'
+              ? 'bottom-[142px]'
+              : viewport.isPhone
+                ? 'bottom-[calc(90px+env(safe-area-inset-bottom))]'
+                : 'bottom-5'
           }`}
         >
           {toastMsg}

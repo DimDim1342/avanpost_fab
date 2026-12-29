@@ -341,6 +341,9 @@ export interface PushCategoryPreferences {
 
 export interface AppSettings {
   tabletDockSide?: 'left' | 'right';
+  coverDockSide?: 'left' | 'right';
+  coverCameraCorner?: 'bottom-right' | 'top-left' | 'none';
+  coverAodEnabled?: boolean;
   isLiteMode: boolean;
   isLiteModeExplicit?: boolean;
   alwaysShowAllTools?: boolean;
