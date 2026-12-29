@@ -7,4 +7,4 @@ coverage/
 .env*
 !.env.example
 
-/data/push-store.json
+/data/push-store.json*

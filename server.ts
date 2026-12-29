@@ -315,71 +315,98 @@ async function startServer() {
     res.json({ ok: true, publicKey: pushService.publicKey });
   });
 
-  app.get('/api/push/status', (req, res) => {
-    const profileId = String(req.query.profileId || '').trim();
-    const endpoint = String(req.query.endpoint || '').trim();
-    if (!profileId) {
-      return res.status(400).json({ ok: false, error: 'Не указан profileId' });
+  app.get('/api/push/status', async (req, res, next) => {
+    try {
+      const profileId = String(req.query.profileId || '').trim();
+      const endpoint = String(req.query.endpoint || '').trim();
+      if (!profileId) {
+        return res.status(400).json({ ok: false, error: 'Не указан profileId' });
+      }
+      return res.json({ ok: true, ...await pushService.getStatus(profileId, endpoint || undefined) });
+    } catch (error) {
+      next(error);
     }
-    return res.json({ ok: true, ...pushService.getStatus(profileId, endpoint || undefined) });
   });
 
-  app.post('/api/push/subscribe', (req, res) => {
-    const { profileId, deviceLabel, subscription, categories } = req.body ?? {};
-    const result = pushService.upsertSubscription({
-      profileId,
-      deviceLabel,
-      subscription,
-      categories,
-    });
-    if (!result.ok) {
-      return res.status(result.status).json({ ok: false, error: result.error });
+  app.post('/api/push/subscribe', async (req, res, next) => {
+    try {
+      const { profileId, deviceLabel, subscription, categories } = req.body ?? {};
+      const result = await pushService.upsertSubscription({
+        profileId,
+        deviceLabel,
+        subscription,
+        categories,
+      });
+      if (!result.ok) {
+        return res.status(result.status).json({ ok: false, error: result.error });
+      }
+      return res.json(result);
+    } catch (error) {
+      next(error);
     }
-    return res.json(result);
   });
 
-  app.post('/api/push/unsubscribe', (req, res) => {
-    const { profileId, endpoint, subscriptionId } = req.body ?? {};
-    const result = pushService.unsubscribeDevice({ profileId, endpoint, subscriptionId });
-    if (!result.ok) {
-      return res.status(400).json(result);
+  app.post('/api/push/unsubscribe', async (req, res, next) => {
+    try {
+      const { profileId, endpoint, subscriptionId } = req.body ?? {};
+      const result = await pushService.unsubscribeDevice({ profileId, endpoint, subscriptionId });
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      return res.json(result);
+    } catch (error) {
+      next(error);
     }
-    return res.json(result);
   });
 
-  app.post('/api/push/test', async (req, res) => {
-    const { profileId, endpoint } = req.body ?? {};
-    if (!profileId) {
-      return res.status(400).json({ ok: false, error: 'Не указан profileId' });
+  app.post('/api/push/test', async (req, res, next) => {
+    try {
+      const { profileId, endpoint } = req.body ?? {};
+      if (!profileId) {
+        return res.status(400).json({ ok: false, error: 'Не указан profileId' });
+      }
+      const result = await pushService.sendTestNotification(String(profileId), endpoint ? String(endpoint) : undefined);
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      return res.json({ ok: true, status: 'Отправлено в службу доставки' });
+    } catch (error) {
+      next(error);
     }
-    const result = await pushService.sendTestNotification(String(profileId), endpoint ? String(endpoint) : undefined);
-    if (!result.ok) {
-      return res.status(400).json(result);
-    }
-    return res.json({ ok: true, status: 'Отправлено в службу доставки' });
   });
 
-  app.post('/api/push/sync-tasks', (req, res) => {
-    const tasks = Array.isArray(req.body?.tasks) ? req.body.tasks : [];
-    pushService.syncTrackedTasks(tasks);
-    return res.json({ ok: true, tracked: tasks.length });
+  app.post('/api/push/sync-tasks', async (req, res, next) => {
+    try {
+      const tasks = Array.isArray(req.body?.tasks) ? req.body.tasks : [];
+      await pushService.syncTrackedTasks(tasks);
+      return res.json({ ok: true, tracked: tasks.length });
+    } catch (error) {
+      next(error);
+    }
   });
 
-  app.post('/api/push/events', async (req, res) => {
-    const { taskId, eventType, recipientProfileIds, title, body, version } = req.body ?? {};
-    if (!taskId || !eventType || !Array.isArray(recipientProfileIds)) {
-      return res.status(400).json({ ok: false, error: 'Некорректное событие уведомления' });
+  app.post('/api/push/events', async (req, res, next) => {
+    try {
+      const { taskId, eventType, recipientProfileIds, title, body, version } = req.body ?? {};
+      if (!taskId || !eventType || !Array.isArray(recipientProfileIds)) {
+        return res.status(400).json({ ok: false, error: 'Некорректное событие уведомления' });
+      }
+      const result = await pushService.dispatchTaskEvent({
+        taskId: String(taskId),
+        eventType,
+        recipientProfileIds: recipientProfileIds.map(String),
+        title: String(title || 'АВАНПОСТ'),
+        body: String(body || ''),
+        version: version ?? 1,
+      });
+      return res.json(result);
+    } catch (error) {
+      next(error);
     }
-    const result = await pushService.dispatchTaskEvent({
-      taskId: String(taskId),
-      eventType,
-      recipientProfileIds: recipientProfileIds.map(String),
-      title: String(title || 'АВАНПОСТ'),
-      body: String(body || ''),
-      version: version ?? 1,
-    });
-    return res.json(result);
   });
+  app.use('/api/push', ((_error, _req, res, _next) => {
+    res.status(503).json({ ok: false, error: 'Не удалось сохранить уведомления. Повторите позже.' });
+  }) as express.ErrorRequestHandler);
   const VK_ALLOWED_HOSTS = new Set([
     'vk.com',
     'www.vk.com',
@@ -521,7 +548,8 @@ async function startServer() {
       ok: true,
       hasGeminiKey: providers.gemini,
       revision: process.env.RENDER_GIT_COMMIT?.slice(0, 7),
-      pushReady: Boolean(pushService.publicKey),
+      pushReady: pushService.ready(),
+      pushStore: process.env.PUSH_REDIS_URL ? 'redis' : 'local',
       providers,
     });
   });

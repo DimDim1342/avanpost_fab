@@ -432,7 +432,7 @@ export async function subscribeDeviceToPush(params: {
     return { ok: false, error: 'На iPhone сначала добавьте АВАНПОСТ на экран «Домой».' };
   }
 
-  const perm = await Notification.requestPermission();
+  const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
   if (perm !== 'granted') {
     return { ok: false, error: 'Разрешение на уведомления не выдано.' };
   }
@@ -449,8 +449,14 @@ export async function subscribeDeviceToPush(params: {
   }
 
   let sub = await reg.pushManager.getSubscription();
+  const appServerKey = urlBase64ToUint8Array(String(keyJson.publicKey));
+  const previous = sub?.options.applicationServerKey;
+  if (sub && previous && (previous.byteLength !== appServerKey.length ||
+      new Uint8Array(previous).some((byte, i) => byte !== appServerKey[i]))) {
+    if (!await sub.unsubscribe()) return { ok: false, error: 'Не удалось обновить подписку' };
+    sub = null;
+  }
   if (!sub) {
-    const appServerKey = urlBase64ToUint8Array(String(keyJson.publicKey));
     sub = await reg.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: appServerKey.buffer as ArrayBuffer,
@@ -472,6 +478,7 @@ export async function subscribeDeviceToPush(params: {
   if (!resp.ok || !json.ok) {
     return { ok: false, error: json.error || 'Не удалось сохранить подписку на сервере.' };
   }
+  localStorage.setItem('avanpost_push_owner', params.profileId);
   return { ok: true, endpoint: sub.endpoint };
 }
 
@@ -501,27 +508,22 @@ export async function updatePushCategoriesOnServer(params: {
 }
 
 export async function unsubscribeDeviceFromPush(profileId: string): Promise<{ ok: boolean }> {
-  let endpoint = '';
   try {
     const reg = await navigator.serviceWorker?.getRegistration();
     const sub = await reg?.pushManager.getSubscription();
-    if (sub) {
-      endpoint = sub.endpoint;
-      await sub.unsubscribe();
-    }
-  } catch {
-    // Ignore local unsubscribe failure
-  }
-  try {
-    await fetch('/api/push/unsubscribe', {
+    if (!sub) return { ok: false };
+    const response = await fetch('/api/push/unsubscribe', {
       method: 'POST',
       headers: { ...pushAuth, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profileId, endpoint }),
+      body: JSON.stringify({ profileId, endpoint: sub.endpoint }),
     });
+    if (!response.ok) return { ok: false };
+    localStorage.removeItem('avanpost_push_owner');
+    await sub.unsubscribe();
+    return { ok: true };
   } catch {
-    // Offline
+    return { ok: false };
   }
-  return { ok: true };
 }
 
 export async function sendTestPushToDevice(profileId: string): Promise<{ ok: boolean; error?: string }> {
@@ -533,6 +535,7 @@ export async function sendTestPushToDevice(profileId: string): Promise<{ ok: boo
   } catch {
     endpoint = '';
   }
+  if (!endpoint) return { ok: false, error: 'Сначала подключите это устройство' };
   const resp = await fetch('/api/push/test', {
     method: 'POST',
     headers: { ...pushAuth, 'Content-Type': 'application/json' },

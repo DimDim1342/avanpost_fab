@@ -326,6 +326,18 @@ export function App() {
     setPushSession(profile.profileId, profile.unlocked ? profile.session : undefined);
   }, [profile.profileId, profile.session, profile.unlocked]);
 
+  useEffect(() => {
+    if (!isOnline || !profile.unlocked || !profile.session || typeof Notification === 'undefined') return;
+    if (Notification.permission !== 'granted' || localStorage.getItem('avanpost_push_owner') !== profile.profileId) return;
+    void subscribeDeviceToPush({
+      profileId: profile.profileId,
+      deviceLabel: profile.nickname,
+      categories: settings.pushCategories,
+    }).then(result => {
+      if (!result.ok) showToast('Проверьте подписку в разделе «Уведомления»');
+    }).catch(() => showToast('Проверьте подписку в разделе «Уведомления»'));
+  }, [isOnline, profile.unlocked, profile.session, profile.profileId]);
+
   // Initial bootstrap
   useEffect(() => {
     let active = true;

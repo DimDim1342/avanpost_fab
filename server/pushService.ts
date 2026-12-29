@@ -1,3 +1,4 @@
+import { Redis } from 'ioredis';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -64,7 +65,7 @@ const ALLOWED_PUSH_HOST_SUFFIXES = [
 function isValidPushEndpoint(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:') return false;
+    if (parsed.protocol !== 'https:' || parsed.port || parsed.username || parsed.password) return false;
     const host = parsed.hostname.toLowerCase();
     if (
       host === 'localhost' ||
@@ -75,55 +76,75 @@ function isValidPushEndpoint(rawUrl: string): boolean {
     ) {
       return false;
     }
-    return ALLOWED_PUSH_HOST_SUFFIXES.some((suffix) => host === suffix || host.endsWith(suffix));
+    return ALLOWED_PUSH_HOST_SUFFIXES.some((suffix) => suffix.startsWith('.') ? host.endsWith(suffix) : host === suffix);
   } catch {
     return false;
   }
 }
 
-export interface PushStoreAdapter {
-  read(): PushStoreState;
-  write(next: PushStoreState): void;
+function parseStore(raw: string | null): PushStoreState {
+  if (raw === null) return { subscriptions: [], sentKeys: {}, trackedTasks: {} };
+  const state = JSON.parse(raw);
+  if (!Array.isArray(state.subscriptions) || !state.sentKeys || !state.trackedTasks) {
+    throw Error('Некорректный формат хранилища уведомлений');
+  }
+  return state;
 }
 
-class JsonFilePushStore implements PushStoreAdapter {
-  private filePath: string;
-
-  constructor(dataDir: string) {
-    this.filePath = path.join(dataDir, 'push-store.json');
-  }
-
-  read(): PushStoreState {
+function createStore(dir: string) {
+  const file = path.join(dir, 'push-store.json');
+  const key = 'avanpost:push:v1';
+  const client = process.env.PUSH_REDIS_URL ? new Redis(process.env.PUSH_REDIS_URL, {
+    maxRetriesPerRequest: 1, connectTimeout: 5000, commandTimeout: 7000,
+  }) : null;
+  let connected = !client;
+  client?.on('error', () => {
+    connected = false;
+    console.error('Нет связи с хранилищем уведомлений');
+  });
+  client?.on('close', () => { connected = false; });
+  client?.on('ready', async () => {
     try {
-      if (!fs.existsSync(this.filePath)) {
-        return { subscriptions: [], sentKeys: {}, trackedTasks: {} };
-      }
-      const raw = fs.readFileSync(this.filePath, 'utf-8');
-      const parsed = JSON.parse(raw) as Partial<PushStoreState>;
-      return {
-        subscriptions: Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [],
-        sentKeys: parsed.sentKeys && typeof parsed.sentKeys === 'object' ? parsed.sentKeys : {},
-        trackedTasks: parsed.trackedTasks && typeof parsed.trackedTasks === 'object' ? parsed.trackedTasks : {},
-      };
+      // Проверяем чтение и запись отдельным ключом, не затрагивая подписки.
+      const probe = key + ':health:' + crypto.randomUUID();
+      await client.set(probe, 'ok', 'EX', 30);
+      connected = await client.get(probe) === 'ok';
     } catch {
-      return { subscriptions: [], sentKeys: {}, trackedTasks: {} };
+      connected = false;
     }
+  });
+
+  async function read() {
+    return parseStore(client ? await client.get(key) : fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
   }
 
-  write(next: PushStoreState): void {
-    try {
-      const dir = path.dirname(this.filePath);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(this.filePath, JSON.stringify(next, null, 2), 'utf-8');
-    } catch {
-      // Ignore read-only filesystem edge cases gracefully
+  async function update<T>(change: (state: PushStoreState) => T): Promise<T> {
+    if (!client) {
+      const state = parseStore(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
+      const result = change(state);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(file + '.tmp', JSON.stringify(state), { mode: 0o600 });
+      fs.renameSync(file + '.tmp', file);
+      return result;
     }
+    // Записываем только если другой запрос не изменил состояние за время обработки.
+    const save = "if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then return 0 end " +
+      "redis.call('SET', KEYS[1], ARGV[2]) return 1";
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const before = await client.get(key);
+      const state = parseStore(before);
+      const result = change(state);
+      if (await client.eval(save, 1, key, before ?? '', JSON.stringify(state))) return result;
+    }
+    throw Error('Хранилище занято');
   }
+
+  return { read, update, ready: () => connected };
 }
 
 export function createPushService(rootDir: string) {
   const dataDir = process.env.PUSH_DATA_DIR || path.join(rootDir, 'data');
-  const adapter: PushStoreAdapter = new JsonFilePushStore(dataDir);
+  const adapter = createStore(dataDir);
 
   let publicKey = (process.env.VAPID_PUBLIC_KEY || '').trim();
   let privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
@@ -144,6 +165,7 @@ export function createPushService(rootDir: string) {
     webpush.setVapidDetails(subject, publicKey, privateKey);
   }
 
+  const pending = new Set<string>();
   const hashId = (input: string) =>
     crypto.createHash('sha256').update(input).digest('hex').slice(0, 16);
 
@@ -186,7 +208,7 @@ export function createPushService(rootDir: string) {
     }
   }
 
-  function upsertSubscription(params: {
+  async function upsertSubscription(params: {
     profileId: string;
     deviceLabel?: string;
     subscription: { endpoint?: string; keys?: { p256dh?: string; auth?: string } };
@@ -204,61 +226,59 @@ export function createPushService(rootDir: string) {
       return { ok: false as const, status: 400, error: 'Недопустимый адрес push-службы.' };
     }
 
-    const store = adapter.read();
-    const subId = `sub_${hashId(endpoint)}`;
-    const existing = store.subscriptions.find((s) => s.subscriptionId === subId);
+    return adapter.update(store => {
+      const subId = `sub_${hashId(endpoint)}`;
+      const existing = store.subscriptions.find((s) => s.subscriptionId === subId && s.profileId === profileId);
 
-    const nextRecord: PushSubscriptionRecord = {
-      subscriptionId: subId,
-      profileId,
-      deviceLabel: String(params.deviceLabel || existing?.deviceLabel || 'Телефон').slice(0, 64),
-      endpoint,
-      keys: { p256dh, auth },
-      categories: {
-        ...DEFAULT_CATEGORIES,
-        ...(existing?.categories || {}),
-        ...(params.categories || {}),
-      },
-      updatedAtMs: Date.now(),
-    };
+      const nextRecord: PushSubscriptionRecord = {
+        subscriptionId: subId,
+        profileId,
+        deviceLabel: String(params.deviceLabel || existing?.deviceLabel || 'Телефон').slice(0, 64),
+        endpoint,
+        keys: { p256dh, auth },
+        categories: {
+          ...DEFAULT_CATEGORIES,
+          ...(existing?.categories || {}),
+          ...(params.categories || {}),
+        },
+        updatedAtMs: Date.now(),
+      };
 
-    // One active binding per endpoint -> rebinds cleanly if another profile signed in
-    const filtered = store.subscriptions.filter((s) => s.endpoint !== endpoint);
-    filtered.unshift(nextRecord);
-    adapter.write({ ...store, subscriptions: filtered });
+      // One active binding per endpoint -> rebinds cleanly if another profile signed in
+      const filtered = store.subscriptions.filter((s) => s.endpoint !== endpoint);
+      filtered.unshift(nextRecord);
+      store.subscriptions = filtered;
 
-    return {
-      ok: true as const,
-      subscriptionId: subId,
-      categories: nextRecord.categories,
-      updatedAtMs: nextRecord.updatedAtMs,
-    };
+      return {
+        ok: true as const,
+        subscriptionId: subId,
+        categories: nextRecord.categories,
+        updatedAtMs: nextRecord.updatedAtMs,
+      };
+    });
   }
 
-  function unsubscribeDevice(params: { profileId: string; endpoint?: string; subscriptionId?: string }) {
+  async function unsubscribeDevice(params: { profileId: string; endpoint?: string; subscriptionId?: string }) {
     const profileId = String(params.profileId || '').trim();
     const endpoint = String(params.endpoint || '').trim();
     const subscriptionId = String(params.subscriptionId || '').trim();
+    if (!endpoint && !subscriptionId) return { ok: false as const, error: 'Устройство не указано.' };
     if (!profileId) return { ok: false as const, error: 'Профиль не указан.' };
 
-    const store = adapter.read();
-    const next = store.subscriptions.filter((s) => {
-      if (s.profileId !== profileId) return true;
-      if (endpoint && s.endpoint === endpoint) return false;
-      if (subscriptionId && s.subscriptionId === subscriptionId) return false;
-      if (!endpoint && !subscriptionId) return false;
-      return true;
+    await adapter.update(store => {
+      store.subscriptions = store.subscriptions.filter(s =>
+        s.profileId !== profileId || (endpoint ? s.endpoint !== endpoint : s.subscriptionId !== subscriptionId)
+      );
     });
-    adapter.write({ ...store, subscriptions: next });
     return { ok: true as const };
   }
 
-  function getStatus(profileId: string, endpoint?: string) {
+  async function getStatus(profileId: string, endpoint?: string) {
     const cleanProfile = String(profileId || '').trim();
     if (!cleanProfile) {
       return { connected: false, devicesCount: 0, categories: DEFAULT_CATEGORIES };
     }
-    const store = adapter.read();
+    const store = await adapter.read();
     const mine = store.subscriptions.filter((s) => s.profileId === cleanProfile);
     const currentDevice = endpoint ? mine.find((s) => s.endpoint === endpoint) : mine[0];
     return {
@@ -270,7 +290,8 @@ export function createPushService(rootDir: string) {
   }
 
   async function sendTestNotification(profileId: string, endpoint?: string) {
-    const store = adapter.read();
+    const store = await adapter.read();
+    if (!endpoint) return { ok: false, error: 'Выберите устройство для проверки' };
     const target = store.subscriptions.find(
       (s) => s.profileId === profileId && (!endpoint || s.endpoint === endpoint)
     );
@@ -283,10 +304,7 @@ export function createPushService(rootDir: string) {
       eventType: 'TEST',
     });
     if (res.expired) {
-      adapter.write({
-        ...store,
-        subscriptions: store.subscriptions.filter((s) => s.subscriptionId !== target.subscriptionId),
-      });
+      await unsubscribeDevice({ profileId, endpoint });
     }
     return res;
   }
@@ -308,7 +326,7 @@ export function createPushService(rootDir: string) {
     body: string;
     version: string | number;
   }) {
-    const store = adapter.read();
+    const store = await adapter.read();
     const categoryKey: keyof PushCategoryPreferences =
       event.eventType === 'ASSIGNED'
         ? 'assigned'
@@ -329,44 +347,44 @@ export function createPushService(rootDir: string) {
       (s) => recipients.has(s.profileId) && s.categories[categoryKey]
     );
 
-    const expiredIds = new Set<string>();
-    const sentKeys = { ...store.sentKeys };
     let sentCount = 0;
-
+    let expiredRemoved = 0;
     for (const sub of matchingSubs) {
-      const dedupeKey = `${event.taskId}:${event.eventType}:${event.version}:${sub.profileId}:${sub.subscriptionId}`;
-      if (sentKeys[dedupeKey]) continue;
-      const res = await sendToSubscription(sub, {
-        title: event.title,
-        body: event.body,
-        taskId: event.taskId,
-        eventType: event.eventType,
-        tag: `${event.taskId}:${event.eventType}`,
-      });
-      if (res.ok) {
-        sentKeys[dedupeKey] = Date.now();
-        sentCount++;
-      } else if (res.expired) {
-        expiredIds.add(sub.subscriptionId);
+      const key = [event.taskId, event.eventType, event.version, sub.profileId, sub.subscriptionId].join(':');
+      const current = await adapter.read();
+      if (current.sentKeys[key] || pending.has(key)) continue;
+      if (!current.subscriptions.some(s => s.endpoint === sub.endpoint && s.profileId === sub.profileId && s.categories[categoryKey])) continue;
+      pending.add(key);
+      try {
+        const result = await sendToSubscription(sub, {
+          title: event.title,
+          body: event.body,
+          taskId: event.taskId,
+          eventType: event.eventType,
+          tag: event.taskId + ':' + event.eventType,
+        });
+        if (result.expired) {
+          await unsubscribeDevice({ profileId: sub.profileId, endpoint: sub.endpoint });
+          expiredRemoved++;
+        } else if (result.ok) {
+          // Пока шла доставка, другой запрос мог изменить подписки и сроки.
+          await adapter.update(latest => {
+            const cutoff = Date.now() - 14 * 86400000;
+            for (const [id, ts] of Object.entries(latest.sentKeys)) {
+              if (ts < cutoff) delete latest.sentKeys[id];
+            }
+            latest.sentKeys[key] = Date.now();
+          });
+          sentCount++;
+        }
+      } finally {
+        pending.delete(key);
       }
     }
-
-    const nextSubs = expiredIds.size
-      ? store.subscriptions.filter((s) => !expiredIds.has(s.subscriptionId))
-      : store.subscriptions;
-
-    // Prune old dedupe keys > 14 days
-    const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
-    for (const [k, ts] of Object.entries(sentKeys)) {
-      if (ts < cutoff) delete sentKeys[k];
-    }
-
-    adapter.write({ ...store, subscriptions: nextSubs, sentKeys });
-    return { ok: true, sentCount, expiredRemoved: expiredIds.size };
+    return { ok: true, sentCount, expiredRemoved };
   }
 
-  function syncTrackedTasks(tasks: TrackedTaskForDeadline[]) {
-    const store = adapter.read();
+  async function syncTrackedTasks(tasks: TrackedTaskForDeadline[]) {
     const nextTracked: Record<string, TrackedTaskForDeadline> = {};
     for (const t of tasks) {
       if (t.id && t.status !== 'Готово' && t.dueTimestampMs && t.hasExactTime) {
@@ -381,11 +399,11 @@ export function createPushService(rootDir: string) {
         };
       }
     }
-    adapter.write({ ...store, trackedTasks: nextTracked });
+    await adapter.update(store => { store.trackedTasks = nextTracked; });
   }
 
   async function runDeadlineTick() {
-    const store = adapter.read();
+    const store = await adapter.read();
     const now = Date.now();
     for (const task of Object.values(store.trackedTasks)) {
       if (!task.dueTimestampMs || !task.hasExactTime || !task.assigneeProfileId) continue;
@@ -424,6 +442,7 @@ export function createPushService(rootDir: string) {
 
   return {
     publicKey,
+    ready: adapter.ready,
     upsertSubscription,
     unsubscribeDevice,
     getStatus,

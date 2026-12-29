@@ -452,6 +452,8 @@ export function NotificationsModal({
         onShowToast('Уведомления на этом устройстве включены');
       }
       setPushState(await getPushClientState(profile.profileId));
+    } catch {
+      onShowToast('Не удалось связаться со службой уведомлений');
     } finally {
       setPushBusy(false);
     }
@@ -460,9 +462,12 @@ export function NotificationsModal({
   const handleDisablePush = async () => {
     setPushBusy(true);
     try {
-      await unsubscribeDeviceFromPush(profile.profileId);
+      const result = await unsubscribeDeviceFromPush(profile.profileId);
+      if (!result.ok) return onShowToast('Не удалось отключить уведомления. Проверьте соединение.');
       setPushState(await getPushClientState(profile.profileId));
       onShowToast('Уведомления на этом устройстве отключены');
+    } catch {
+      onShowToast('Не удалось связаться со службой уведомлений');
     } finally {
       setPushBusy(false);
     }
@@ -477,6 +482,8 @@ export function NotificationsModal({
       } else {
         onShowToast(res.error || 'Не удалось отправить тестовое уведомление');
       }
+    } catch {
+      onShowToast('Не удалось связаться со службой уведомлений');
     } finally {
       setPushBusy(false);
     }
@@ -484,12 +491,17 @@ export function NotificationsModal({
 
   const toggleCategory = async (key: keyof PushCategoryPreferences) => {
     const nextCats = { ...categories, [key]: !categories[key] };
+    if (pushState.status === 'subscribed') {
+      setPushBusy(true);
+      const saved = await updatePushCategoriesOnServer({
+        profileId: profile.profileId,
+        deviceLabel: profile.nickname || 'Телефон',
+        categories: nextCats,
+      });
+      setPushBusy(false);
+      if (!saved) return onShowToast('Не удалось сохранить настройки уведомлений');
+    }
     onUpdateSettings({ pushCategories: nextCats });
-    await updatePushCategoriesOnServer({
-      profileId: profile.profileId,
-      deviceLabel: profile.nickname || 'Телефон',
-      categories: nextCats,
-    });
   };
 
   const handleBroadcast = (e: React.FormEvent) => {
@@ -630,6 +642,7 @@ export function NotificationsModal({
                   </div>
                   <input
                     type="checkbox"
+                    disabled={pushBusy}
                     checked={Boolean(categories[item.key])}
                     onChange={() => toggleCategory(item.key)}
                     className="w-4 h-4 accent-[#0BFF11] shrink-0"
