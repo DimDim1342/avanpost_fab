@@ -9,7 +9,7 @@ import {
   Download,
   ImagePlus,
   Layers,
-  Share2,
+
   SlidersHorizontal,
   Trash2,
   X,
@@ -17,12 +17,12 @@ import {
 import { ASPECT_PRESETS, buildGridTemplate } from '../data/avanpostData';
 import {
   createInitialEditorState,
-  exportSlidesOffscreen,
+
   fileToDataUrl,
   renderCollageToCanvas,
 } from '../lib/canvasEditor';
 import { CollageTemplate, EditorState } from '../types';
-
+import { ExportResult, useCollageExport } from './CollageExport';
 interface WizardPhotoItem {
   id: string;
   src: string;
@@ -61,10 +61,8 @@ export function CollageWizardModal({
   );
   const [excessPolicy, setExcessPolicy] = useState<'TRIM' | 'GRID'>('TRIM');
   const [previewState, setPreviewState] = useState<EditorState | null>(null);
-  const [exporting, setExporting] = useState(false);
-  const [exportSlides, setExportSlides] = useState<
-    Array<{ blob: Blob | null; dataUrl: string; fileName: string; mime: string }>
-  >([]);
+  const { slides, busy: exporting, download, close } = useCollageExport(onShowToast);
+  const [direct, setDirect] = useState(Boolean(initialTemplate));
   const [activeCarouselPreviewSlide, setActiveCarouselPreviewSlide] = useState(0);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -196,10 +194,14 @@ export function CollageWizardModal({
         }
       }
 
-      if (replaceId && loaded[0]) {
-        setPhotos((prev) => prev.map((p) => (p.id === replaceId ? loaded[0] : p)));
-      } else {
-        setPhotos((prev) => [...prev, ...loaded]);
+      const next = replaceId && loaded[0]
+        ? photos.map(p => p.id === replaceId ? loaded[0] : p)
+        : [...photos, ...loaded];
+      setPhotos(next);
+      if (direct && initialTemplate && next.length === initialTemplate.slots.length && next.every(p => p.src && !p.error)) {
+        setActiveCarouselPreviewSlide(0);
+        setPreviewState(buildEditorFromWizard(initialTemplate, next));
+        setStep(3);
       }
     } finally {
       setReadingFiles(false);
@@ -230,62 +232,11 @@ export function CollageWizardModal({
       });
     const st = buildEditorFromWizard(tpl, photos);
     setPreviewState(st);
-    setExportSlides([]);
+    setActiveCarouselPreviewSlide(0);
     setStep(3);
   };
 
-  const prepareExportSlides = async () => {
-    if (!previewState) return [];
-    setExporting(true);
-    try {
-      const slides = await exportSlidesOffscreen(previewState, defaultExportFormat);
-      setExportSlides(slides);
-      return slides;
-    } catch {
-      onShowToast('Не хватило памяти при экспорте. Попробуйте сохранить по одному слайду в редакторе.');
-      return [];
-    } finally {
-      setExporting(false);
-    }
-  };
 
-  const handleSaveOrShare = async () => {
-    const slides = exportSlides.length > 0 ? exportSlides : await prepareExportSlides();
-    if (!slides.length) return;
-
-    // Try Web Share API for multi-file mobile save
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-      try {
-        const files = slides
-          .filter((s) => s.blob)
-          .map((s) => new File([s.blob!], s.fileName, { type: s.mime }));
-        if (files.length > 0 && navigator.canShare?.({ files })) {
-          await navigator.share({
-            files,
-            title: previewState?.projectName || 'АВАНПОСТ',
-          });
-          onShowToast('Готово!');
-          return;
-        }
-      } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') {
-          onShowToast('Системное меню закрыто — можно сохранить по одному ниже');
-          return;
-        }
-      }
-    }
-
-    // Fallback: trigger download of first file & expose per-slide buttons for multi-slide carousels
-    if (slides.length === 1) {
-      const a = document.createElement('a');
-      a.href = slides[0].dataUrl;
-      a.download = slides[0].fileName;
-      a.click();
-      onShowToast('Файл сохранён');
-    } else {
-      onShowToast('Сохраняй слайды по порядку кнопками ниже');
-    }
-  };
 
   const validPhotoCount = photos.filter((p) => !p.error).length;
   const requiredByInitial = initialTemplate?.slots.length || 0;
@@ -298,7 +249,7 @@ export function CollageWizardModal({
           type="button"
           onClick={() => {
             if (step === 1) onClose();
-            else setStep((s) => (s === 3 ? 2 : 1));
+            else setStep(step === 3 && !direct ? 2 : 1);
           }}
           className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#151D22] text-white"
           aria-label="Назад"
@@ -307,7 +258,7 @@ export function CollageWizardModal({
         </button>
 
         <div className="text-center min-w-0">
-          <p className="text-xs font-bold text-[#0BFF11] tabular-nums">{step} из 3</p>
+          <p className="text-xs font-bold text-[#0BFF11] tabular-nums">{direct && step === 1 ? 2 : step} из 3</p>
           <h2 className="text-sm font-extrabold text-white truncate">
             {step === 1
               ? 'Добавь фотографии'
@@ -333,16 +284,16 @@ export function CollageWizardModal({
         ref={fileInputRef}
         type="file"
         accept="image/*"
-        multiple
+        multiple={!direct || requiredByInitial > 1}
         onChange={handleFilesSelected}
         className="hidden"
       />
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4 max-w-2xl w-full mx-auto">
+      <div key={step} className="flex-1 overflow-y-auto px-4 py-4 space-y-4 max-w-2xl w-full mx-auto">
         {step === 1 && (
           <>
-            {initialTemplate && (
+            {direct && initialTemplate && (
               <div className="rounded-xl border border-[#01A824] bg-[#0E1417] p-3 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-xs text-[#A7B5BC]">Выбран шаблон</p>
@@ -368,7 +319,8 @@ export function CollageWizardModal({
               <ImagePlus className="w-5 h-5" />
               <span>{readingFiles ? 'Загружаем снимки...' : 'Выбрать фото из галереи'}</span>
             </button>
-
+            {direct && validPhotoCount > requiredByInitial && <p role="status" className="text-sm text-[#FF81C9]">Убери лишние фото или выбери другую рамку.</p>}
+            {direct && <button className="action-alt" disabled={readingFiles} onClick={() => {setDirect(false); if (validPhotoCount > 0) setStep(2); else setSelectedTemplate(null);}}>{validPhotoCount ? "Изменить шаблон" : "Подобрать шаблон после загрузки"}</button>}
             {photos.length > 0 && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs text-[#A7B5BC]">
@@ -630,47 +582,11 @@ export function CollageWizardModal({
               )}
             </div>
 
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                onClick={handleSaveOrShare}
-                disabled={exporting}
-                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0BFF11] py-3 text-sm font-extrabold text-[#070B0D] disabled:opacity-60"
-              >
-                {previewState.template.slideCount > 1 ? (
-                  <Share2 className="w-4 h-4" />
-                ) : (
-                  <Download className="w-4 h-4" />
-                )}
-                <span>
-                  {exporting
-                    ? 'Готовим файлы...'
-                    : previewState.template.slideCount > 1
-                    ? `Сохранить все слайды (${previewState.template.slideCount})`
-                    : 'Сохранить фото'}
-                </span>
+            <div className="space-y-2">
+              <button type="button" className="action-main" onClick={() => download(previewState, defaultExportFormat)} disabled={exporting}>
+                <Download size={18}/>{exporting ? 'Готовим…' : 'Экспорт'}
               </button>
-
-              {exportSlides.length > 1 && (
-                <div className="rounded-xl border border-[#232F36] bg-[#0E1417] p-3 space-y-2">
-                  <p className="text-xs font-bold text-[#A7B5BC]">
-                    Сохранить по одному (если системное меню не поддерживается):
-                  </p>
-                  <div className="grid grid-cols-2 @md:grid-cols-3 gap-2">
-                    {exportSlides.map((sl, i) => (
-                      <a
-                        key={sl.fileName}
-                        href={sl.dataUrl}
-                        download={sl.fileName}
-                        className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#232F36] bg-[#151D22] px-2.5 py-2 text-xs font-bold text-white hover:border-[#0BFF11]"
-                      >
-                        <Download className="w-3.5 h-3.5 text-[#0BFF11]" />
-                        <span>Слайд {i + 1}</span>
-                      </a>
-                    ))}
-                  </div>
-                </div>
-              )}
+              {slides.length > 0 && <ExportResult slides={slides} close={close}/>}
 
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -683,7 +599,7 @@ export function CollageWizardModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setStep(2)}
+                  onClick={() => { setDirect(false); setStep(2); }}
                   className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#232F36] bg-[#151D22] py-2.5 text-xs font-bold text-[#A7B5BC] hover:text-white"
                 >
                   <span>Другие рамки</span>
@@ -695,23 +611,24 @@ export function CollageWizardModal({
       </div>
 
       {/* Footer Next CTA */}
-      {step < 3 && (
+      {step < 3 && (!direct || validPhotoCount === requiredByInitial) && (
         <footer className="sticky bottom-0 border-t border-[#232F36] bg-[#0E1417] px-4 py-3 pb-safe">
           <div className="max-w-2xl mx-auto flex gap-2">
             {step === 1 && (
               <button
                 type="button"
-                onClick={() => setStep(2)}
+                onClick={() => direct ? handleGoToStep3() : setStep(2)}
                 className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0BFF11] py-3 text-sm font-extrabold text-[#070B0D] disabled:opacity-40"
-                disabled={validPhotoCount === 0}
+                disabled={readingFiles || validPhotoCount === 0}
               >
-                <span>Далее</span>
+                <span>{direct ? 'Посмотреть результат' : 'Далее'}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             )}
             {step === 2 && (
               <button
                 type="button"
+                disabled={validPhotoCount === 0}
                 onClick={handleGoToStep3}
                 className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0BFF11] py-3 text-sm font-extrabold text-[#070B0D]"
               >

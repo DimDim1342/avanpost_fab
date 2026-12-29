@@ -1,13 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
+  ArrowLeft, ChevronRight, Folder,
   BarChart2,
   BookOpen,
   Calendar,
   Check,
   ChevronDown,
   ChevronUp,
-  Copy,
+
   Edit3,
   ExternalLink,
   Lightbulb,
@@ -42,7 +42,7 @@ const LESSON_CATEGORY_LABELS: Record<LessonCatalogItem['category'], string> = {
   AI: 'Текст и ИИ',
   TASKS: 'Задачи',
   AUTH: 'Вход и QR',
-  PWA: 'Установка и Push',
+  PWA: 'Установка и уведомления',
   STAFF: 'Для Штаба',
 };
 
@@ -116,7 +116,13 @@ export function MaterialsScreen({
   const isPrivileged = profile.role === 'ADMIN' || profile.role === 'TRUSTED';
   const [guidesSection, setGuidesSection] = useState<GuidesSectionFilter>('ALL');
   const [lessonCatFilter, setLessonCatFilter] = useState<string>('ALL');
-  const [expandedVideoIds, setExpandedVideoIds] = useState<Record<string, boolean>>({});
+  const guideFolders = [
+    { id: 'VIDEO', title: 'Видеогайды', hint: 'Видео отряда с главами', count: videoGuides.length, Icon: Video },
+    { id: 'LESSONS', title: 'Уроки и истории', hint: 'Посмотреть или пройти по шагам', count: LESSONS_CATALOG.length, Icon: Sparkles },
+    { id: 'MEMOS', title: 'Памятки', hint: 'Инструкции пресс-службы', count: guides.length, Icon: BookOpen },
+  ] as const;
+  const currentFolder = guideFolders.find(f => f.id === guidesSection);
+  const inTopic = guidesSection === 'LESSONS' && lessonCatFilter !== 'ALL';
 
   // Text Memo / Guide modal
   const [showGuideModal, setShowGuideModal] = useState(false);
@@ -341,7 +347,8 @@ export function MaterialsScreen({
             <button
               key={tab.id}
               type="button"
-              onClick={() => onChangeSubTab(tab.id)}
+              aria-pressed={subTab === tab.id}
+              onClick={() => {setGuidesSection('ALL'); setLessonCatFilter('ALL'); onChangeSubTab(tab.id);}}
               className={`min-h-[40px] rounded-xl py-2 text-xs font-bold transition ${
                 subTab === tab.id
                   ? 'bg-[#0BFF11] text-[#070B0D]'
@@ -376,37 +383,26 @@ export function MaterialsScreen({
       {/* GUIDES SUBTAB */}
       {subTab === 'GUIDES' && (
         <div className="space-y-4">
-          {/* Grouped section tabs so Video Guides, Lessons & Memos stay neatly organized */}
-          <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-            {[
-              { id: 'ALL' as const, label: 'Все разделы' },
-              { id: 'VIDEO' as const, label: `Видео-гайды (${videoGuides.length})` },
-              { id: 'LESSONS' as const, label: `Уроки (${LESSONS_CATALOG.length})` },
-              { id: 'MEMOS' as const, label: `Памятки (${guides.length})` },
-            ].map((sec) => (
-              <button
-                key={sec.id}
-                type="button"
-                onClick={() => setGuidesSection(sec.id)}
-                className={`min-h-[38px] shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-bold border transition ${
-                  guidesSection === sec.id
-                    ? 'border-[#0BFF11] bg-[#151D22] text-[#0BFF11]'
-                    : 'border-[#232F36] bg-[#0E1417] text-[#A7B5BC] hover:text-white'
-                }`}
-              >
-                {sec.label}
+          <div className="flex items-center gap-3">
+            {currentFolder && <button className="icon-action" aria-label="Назад" onClick={() => {
+              if (inTopic) setLessonCatFilter('ALL');
+              else setGuidesSection('ALL');
+            }}><ArrowLeft size={18}/></button>}
+            <h2 className="screen-title">{inTopic ? LESSON_CATEGORY_LABELS[lessonCatFilter as LessonCatalogItem['category']] : currentFolder?.title || 'Гайды'}</h2>
+          </div>
+          {!currentFolder && <div className="menu-group">
+            {guideFolders.map(({id, title, hint, count, Icon}) => (
+              <button key={id} className="menu-row" onClick={() => setGuidesSection(id)}>
+                <span className="menu-icon"><Icon size={21}/></span>
+                <span className="flex-1">{title}<small>{hint}</small></span>
+                <span className="menu-count">{count}</span><ChevronRight size={18}/>
               </button>
             ))}
-          </div>
-
-          {/* SECTION 1: VIDEO GUIDES WITH LIVE VK TIMECODES */}
-          {(guidesSection === 'ALL' || guidesSection === 'VIDEO') && (
+          </div>}
+          {guidesSection === 'VIDEO' && (
             <section className="space-y-3">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2">
-                  <Video className="w-4 h-4 text-[#0BFF11]" />
-                  <h3 className="text-sm font-extrabold text-white">Видео-гайды и обзоры</h3>
-                </div>
+              <div className="flex items-center justify-between gap-2">
+                {videoGuides.length === 0 && <p className="text-sm text-[#A7B5BC]">Здесь пока нет видео.</p>}
                 {isPrivileged && (
                   <button
                     type="button"
@@ -419,45 +415,22 @@ export function MaterialsScreen({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 @4xl:grid-cols-2 gap-3">
-                {videoGuides.map((vg) => {
-                  const isExpanded = Boolean(expandedVideoIds[vg.id]);
-                  const visibleChapters = isExpanded
-                    ? vg.chapters
-                    : vg.chapters.slice(0, 4);
-
-                  return (
-                    <div
-                      key={vg.id}
-                      className="rounded-2xl border border-[#01A824]/70 bg-[#0E1417] p-4 space-y-3 flex flex-col justify-between"
-                    >
-                      <div className="space-y-2.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-mono text-[11px] font-bold text-[#0BFF11] tabular-nums">
-                                {vg.durationLabel || 'Видео ВК'}
-                              </span>
-                              <span className="text-[11px] text-[#A7B5BC] tabular-nums">
-                                · {vg.chapters.length} глав по тайм-кодам
-                              </span>
-                            </div>
-                            <h4 className="text-sm font-extrabold text-white mt-0.5 leading-snug">
-                              {vg.title}
-                            </h4>
-                            {vg.subtitle && (
-                              <p className="text-xs text-[#A7B5BC] mt-0.5 leading-snug">
-                                {vg.subtitle}
-                              </p>
-                            )}
-                          </div>
-
+              <div className="menu-group">
+                {videoGuides.map(vg => (
+                  <div key={vg.id} className="flex items-center gap-1">
+                    <button className="menu-row min-w-0 flex-1" onClick={() => onOpenVideoGuide(vg)}>
+                      <span className="menu-icon"><Play size={18}/></span>
+                      <span className="flex-1">{vg.title}
+                        <small>{vg.durationLabel || 'ВК Видео'} · Главы — {vg.chapters.length}</small>
+                      </span>
+                      <ChevronRight size={18}/>
+                    </button>
                           {isPrivileged && (
-                            <div className="flex items-center gap-1 shrink-0">
+                            <div className="flex items-center gap-1 pr-1">
                               <button
                                 type="button"
                                 onClick={() => openEditVideoModal(vg)}
-                                className="p-1.5 rounded-lg bg-[#151D22] text-[#A7B5BC] hover:text-[#0BFF11]"
+                                className="icon-action"
                                 aria-label="Редактировать видеогайд"
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
@@ -466,7 +439,7 @@ export function MaterialsScreen({
                                 <button
                                   type="button"
                                   onClick={() => onDeleteVideoGuide(vg.id)}
-                                  className="p-1.5 rounded-lg bg-[#151D22] text-[#A7B5BC] hover:text-[#FF009D]"
+                                  className="icon-action"
                                   aria-label="Удалить видеогайд"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -475,175 +448,68 @@ export function MaterialsScreen({
                             </div>
                           )}
                         </div>
-
-                        <button
-                          type="button"
-                          onClick={() => onOpenVideoGuide(vg)}
-                          className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0BFF11] px-4 py-2.5 text-xs font-extrabold text-[#070B0D] active:scale-[0.98] transition"
-                        >
-                          <Play className="w-4 h-4" />
-                          <span>Посмотреть видеогайд с тайм-кодами</span>
-                        </button>
-
-                        {/* Quick chapter rows */}
-                        {vg.chapters.length > 0 && (
-                          <div className="space-y-1.5 pt-1">
-                            {visibleChapters.map((ch) => (
-                              <button
-                                key={ch.id}
-                                type="button"
-                                onClick={() => onOpenVideoGuide(vg, ch.timeSec)}
-                                className="w-full rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 flex items-center justify-between gap-2 text-left hover:border-[#01A824] transition"
-                              >
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-2">
-                                    <span className="font-mono text-[11px] font-extrabold text-[#0BFF11] tabular-nums shrink-0">
-                                      {ch.timeLabel}
-                                    </span>
-                                    <span className="text-xs font-bold text-white truncate">
-                                      {ch.title}
-                                    </span>
-                                  </div>
-                                  {ch.legacyUiWarning && (
-                                    <p className="inline-flex items-center gap-1 text-[10px] text-amber-300 mt-0.5">
-                                      <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
-                                      <span>В видео показана предыдущая версия экрана</span>
-                                    </p>
-                                  )}
-                                </div>
-                                <Play className="w-3.5 h-3.5 text-[#0BFF11] shrink-0" />
-                              </button>
-                            ))}
-
-                            {vg.chapters.length > 4 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedVideoIds((prev) => ({
-                                    ...prev,
-                                    [vg.id]: !prev[vg.id],
-                                  }))
-                                }
-                                className="w-full min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl border border-[#232F36] bg-[#070B0D] text-[11px] font-bold text-[#A7B5BC] hover:text-white"
-                              >
-                                {isExpanded ? (
-                                  <>
-                                    <ChevronUp className="w-3.5 h-3.5" />
-                                    <span>Свернуть главы</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <ChevronDown className="w-3.5 h-3.5" />
-                                    <span>Показать все тайм-коды ({vg.chapters.length})</span>
-                                  </>
-                                )}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                ))}
               </div>
             </section>
           )}
 
           {/* SECTION 2: INTERACTIVE LESSONS CATALOG */}
-          {(guidesSection === 'ALL' || guidesSection === 'LESSONS') && (
-            <section className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-extrabold text-white">
-                    Интерактивные уроки ({LESSONS_CATALOG.length})
-                  </h3>
-                  <p className="text-[11px] text-[#A7B5BC]">
-                    Пройдено: {completedLessonIds.length} из {LESSONS_CATALOG.length} · Визуальный показ или пошаговый тур
-                  </p>
+          {guidesSection === 'LESSONS' && (
+            <section className="space-y-3">
+              {!inTopic && <>
+                <p className="text-sm text-[#A7B5BC]">Пройдено {LESSONS_CATALOG.filter(l => completedLessonIds.includes(l.id)).length} из {LESSONS_CATALOG.length}</p>
+                <div className="menu-group">
+                  {Object.entries(LESSON_CATEGORY_LABELS).map(([id, title]) => {
+                    const lessons = LESSONS_CATALOG.filter(l => l.category === id);
+                    if (!lessons.length) return null;
+                    return <button key={id} className="menu-row" onClick={() => setLessonCatFilter(id)}>
+                      <Folder size={19} className="text-[#0BFF11]" />
+                      <span className="flex-1">{title}</span>
+                      <span className="menu-count">{lessons.filter(l => completedLessonIds.includes(l.id)).length}/{lessons.length}</span>
+                      <ChevronRight size={17} />
+                    </button>;
+                  })}
                 </div>
-                <Sparkles className="w-4 h-4 text-[#0BFF11] shrink-0" />
-              </div>
-
-              <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                <button
-                  type="button"
-                  onClick={() => setLessonCatFilter('ALL')}
-                  className={`shrink-0 rounded-xl px-2.5 py-1 text-[11px] font-bold border ${
-                    lessonCatFilter === 'ALL'
-                      ? 'border-[#0BFF11] bg-[#151D22] text-[#0BFF11]'
-                      : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
-                  }`}
-                >
-                  Все
-                </button>
-                {Object.entries(LESSON_CATEGORY_LABELS).map(([catId, label]) => (
-                  <button
-                    key={catId}
-                    type="button"
-                    onClick={() => setLessonCatFilter(catId)}
-                    className={`shrink-0 rounded-xl px-2.5 py-1 text-[11px] font-bold border ${
-                      lessonCatFilter === catId
-                        ? 'border-[#0BFF11] bg-[#151D22] text-[#0BFF11]'
-                        : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-1 @2xl:grid-cols-2 @4xl:grid-cols-3 gap-2.5 max-h-[520px] overflow-y-auto pr-0.5">
-                {filteredLessons.map((lesson) => {
-                  const done = completedLessonIds.includes(lesson.id);
-                  return (
-                    <div
-                      key={lesson.id}
-                      className="rounded-xl border border-[#232F36] bg-[#151D22] p-3 flex flex-col justify-between gap-2.5"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-[11px] font-bold text-[#0BFF11]">
-                          {LESSON_CATEGORY_LABELS[lesson.category]}
-                          {done ? ' · Пройдено ✓' : ''}
-                        </p>
-                        <h4 className="text-xs font-extrabold text-white mt-0.5">{lesson.title}</h4>
-                        <p className="text-[11px] text-[#A7B5BC] leading-snug mt-0.5">{lesson.subtitle}</p>
-                      </div>
-                      <div className="flex gap-2">
+              </>}
+              <div className="space-y-2">
+                {inTopic && filteredLessons.map(lesson => (
+                  <details key={lesson.id} className="menu-group">
+                    <summary className="menu-row">
+                      <span className="flex-1">{lesson.title}<small>{lesson.subtitle}</small></span>
+                      {completedLessonIds.includes(lesson.id) && <Check size={17} aria-label="Пройдено" color="#0BFF11"/>}
+                    </summary>
+                    <div className="grid gap-2 px-3 pb-3 sm:grid-cols-2">
                         {onOpenLessonStory && (
                           <button
                             type="button"
                             onClick={() => onOpenLessonStory(lesson)}
-                            className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1 rounded-xl bg-[#0BFF11] px-2.5 py-1.5 text-[11px] font-extrabold text-[#070B0D]"
+                            className="action-main"
                           >
                             <Play className="w-3 h-3" />
-                            <span>Посмотреть</span>
+                            <span>Смотреть историю</span>
                           </button>
                         )}
                         {onStartLessonTour && (
                           <button
                             type="button"
                             onClick={() => onStartLessonTour(lesson)}
-                            className="flex-1 min-h-[38px] rounded-xl border border-[#232F36] bg-[#0E1417] px-2.5 py-1.5 text-[11px] font-bold text-white hover:border-[#01A824]"
+                            className="action-alt"
                           >
-                            Пройти вживую
+                            Пройти по шагам
                           </button>
                         )}
                       </div>
-                    </div>
-                  );
-                })}
+                  </details>
+                ))}
               </div>
             </section>
           )}
 
           {/* SECTION 3: SQUAD TEXT MEMOS & GUIDELINES */}
-          {(guidesSection === 'ALL' || guidesSection === 'MEMOS') && (
+          {guidesSection === 'MEMOS' && (
             <section className="space-y-3">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2">
-                  <BookOpen className="w-4 h-4 text-[#0BFF11]" />
-                  <h3 className="text-sm font-extrabold text-white">Памятки пресс-службы ({guides.length})</h3>
-                </div>
+              <div className="flex items-center justify-between gap-2">
+                {guides.length === 0 && <p className="text-sm text-[#A7B5BC]">Здесь пока нет памяток.</p>}
                 {isPrivileged && (
                   <button
                     type="button"
@@ -656,23 +522,18 @@ export function MaterialsScreen({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 @2xl:grid-cols-2 gap-3">
+              <div className="space-y-2">
                 {guides.map((g) => {
                   const isRead = g.readByNicknames.includes(profile.nickname);
                   const isLiked = g.likedByNicknames.includes(profile.nickname);
                   return (
-                    <div
-                      key={g.id}
-                      className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-4 space-y-2.5 flex flex-col justify-between"
-                    >
-                      <div className="space-y-2">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <span className="text-[11px] font-bold text-[#0BFF11] uppercase tracking-wider">
-                              {g.category}
-                            </span>
-                            <h3 className="text-sm font-extrabold text-white mt-0.5">{g.title}</h3>
-                          </div>
+                    <details key={g.id} className="menu-group">
+                      <summary className="menu-row">
+                        <span className="flex-1">{g.title}<small>{g.category}</small></span>
+                        {isRead && <Check size={17} aria-label="Прочитано" color="#0BFF11"/>}
+                      </summary>
+                      <div className="px-4 pb-3 space-y-3">
+                       <div className="space-y-2">
                           {isPrivileged && (
                             <button
                               type="button"
@@ -683,9 +544,7 @@ export function MaterialsScreen({
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           )}
-                        </div>
-
-                        <p className="text-xs text-[#A7B5BC] whitespace-pre-wrap leading-relaxed">{g.body}</p>
+                        <p className="text-sm text-[#DCE5E9] whitespace-pre-wrap leading-relaxed break-words">{g.body}</p>
 
                         {g.videoUrl && (
                           <a
@@ -727,7 +586,8 @@ export function MaterialsScreen({
                           <span>Полезно ({g.likedByNicknames.length})</span>
                         </button>
                       </div>
-                    </div>
+                      </div>
+                    </details>
                   );
                 })}
               </div>
@@ -798,17 +658,7 @@ export function MaterialsScreen({
                 ))}
               </div>
 
-              <button
-                type="button"
-                onClick={async () => {
-                  await navigator.clipboard.writeText(AVANPOST_PROMPTS.BIRTHDAY_IMAGE_PROMPT);
-                  onShowToast('Промт для открыток ко ДР скопирован');
-                }}
-                className="w-full min-h-[42px] flex items-center justify-between rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2.5 text-xs font-bold text-[#0BFF11]"
-              >
-                <span>Скопировать промт для фото-открытки ДР</span>
-                <Copy className="w-3.5 h-3.5 shrink-0" />
-              </button>
+              <a className="action-alt" href={AVANPOST_PROMPTS.BIRTHDAY_CHATGPT_CARDS_URL} target="_blank" rel="noopener noreferrer">Открытки в ChatGPT <ExternalLink size={16}/></a>
             </div>
           </div>
 

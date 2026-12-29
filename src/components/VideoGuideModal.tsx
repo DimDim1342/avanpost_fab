@@ -440,7 +440,7 @@ export function VideoGuideModal({
             </div>
 
             {showChecklist && videoGuide.hasChecklist ? (
-              <div className="space-y-2 overflow-y-auto max-h-[380px] @4xl:max-h-none @4xl:flex-1 pr-0.5">
+              <div className="space-y-2 @4xl:overflow-y-auto @4xl:flex-1 pr-0.5">
                 {VIDEO_GUIDE_CHECKLIST.map((item) => {
                   const checked = Boolean(checklistState[item.id]);
                   return (
@@ -494,7 +494,7 @@ export function VideoGuideModal({
                   </div>
                 )}
 
-                <div className="space-y-1.5 overflow-y-auto max-h-[380px] @4xl:max-h-none @4xl:flex-1 pr-0.5">
+                <div className="space-y-1.5 @4xl:overflow-y-auto @4xl:flex-1 pr-0.5">
                   {filteredChapters.map((ch) => {
                     const globalIdx = chapters.findIndex((item) => item.id === ch.id);
                     const isActive = globalIdx === activeIndex;

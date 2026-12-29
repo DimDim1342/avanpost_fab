@@ -1558,7 +1558,7 @@ export function App() {
             onPublishOfficialTemplate={publishTemplate}
             onShowToast={showToast}
             renderAiScreen={() => (
-              <AiChatScreen
+              <AiChatScreen onBack={() => setCreateSubView('HUB')}
                 profile={profile}
                 settings={settings}
                 messages={aiMessages}
@@ -1946,6 +1946,7 @@ export function App() {
                         type="button"
                         data-guide={item.guide}
                         onClick={() => setActiveTab(item.id)}
+                        aria-current={active ? "page" : undefined}
                         className={`flex flex-col items-center justify-center gap-1 transition ${
                           active ? 'text-[#0BFF11]' : 'text-[#A7B5BC] hover:text-white'
                         }`}

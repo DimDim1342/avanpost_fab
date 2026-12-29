@@ -415,7 +415,7 @@ export function HomeScreen({
             <span>Быстрый старт: первый коллаж</span>
           </div>
           <p className="text-sm font-bold text-white">
-            Посмотри 4 коротких кадра или пройди подсказку прямо по кнопкам
+            Выбери шаблон, добавь фото и нажми «Экспорт»
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -423,14 +423,14 @@ export function HomeScreen({
               onClick={() => onOpenLessonStory('first_collage')}
               className="min-h-[44px] rounded-xl bg-[#01A824] px-3.5 py-2 text-xs font-extrabold text-white"
             >
-              Посмотреть 4 шага
+              Смотреть 3 шага
             </button>
             <button
               type="button"
               onClick={() => onOpenInteractiveTour('first_collage')}
               className="min-h-[44px] rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2 text-xs font-bold text-white"
             >
-              Пройти вживую
+              Пройти по шагам
             </button>
             <button
               type="button"

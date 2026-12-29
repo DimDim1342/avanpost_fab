@@ -11,7 +11,7 @@ import {
   RotateCw,
   Save,
   Send,
-  Share2,
+
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -22,12 +22,12 @@ import {
 import { PALETTE, TEXT_BACKDROPS, TEXT_FONTS } from '../data/avanpostData';
 import {
   createInitialEditorState,
-  exportSlidesOffscreen,
+
   fileToDataUrl,
   renderCollageToCanvas,
 } from '../lib/canvasEditor';
 import { CollageTemplate, EditorState, TextOverlay, UserProfile } from '../types';
-
+import { ExportResult, useCollageExport } from './CollageExport';
 const TONE_PRESETS: Array<{ id: string; label: string; b: number; c: number; s: number }> = [
   { id: 'NONE', label: 'Оригинал', b: 0, c: 1, s: 1 },
   { id: 'AVANGARD', label: 'Сочный', b: 0.04, c: 1.15, s: 1.2 },
@@ -78,12 +78,9 @@ export function CollageEditor({
     points: Array<{ x: number; y: number }>;
   }>({ mode: 'NONE', startX: 0, startY: 0, origX: 0, origY: 0, points: [] });
 
-  const [showExportModal, setShowExportModal] = useState(false);
+  const { slides: exportSlides, busy: exportBusy, download, close } = useCollageExport(onShowToast);
   const [exportFormat, setExportFormat] = useState<'JPEG_PHOTO' | 'PNG_FILE'>(defaultExportFormat);
-  const [exportSlides, setExportSlides] = useState<
-    Array<{ blob: Blob | null; dataUrl: string; fileName: string; mime: string }>
-  >([]);
-  const [exportBusy, setExportBusy] = useState(false);
+
   const [savingProject, setSavingProject] = useState(false);
   const [pendingSwitchTpl, setPendingSwitchTpl] = useState<CollageTemplate | null>(null);
   const [showTplPicker, setShowTplPicker] = useState(false);
@@ -394,55 +391,7 @@ export function CollageEditor({
     }
   };
 
-  const handleOpenExport = async (fmt = exportFormat) => {
-    setShowExportModal(true);
-    setExportBusy(true);
-    try {
-      const res = await exportSlidesOffscreen(editorState, fmt);
-      setExportSlides(res);
-    } finally {
-      setExportBusy(false);
-    }
-  };
 
-  const handleDownloadSlide = (slide: { dataUrl: string; fileName: string }) => {
-    const a = document.createElement('a');
-    a.href = slide.dataUrl;
-    a.download = slide.fileName;
-    a.click();
-  };
-
-  const handleSaveAllToPhone = () => {
-    if (!exportSlides.length) return;
-    exportSlides.forEach((s, idx) => {
-      setTimeout(() => handleDownloadSlide(s), idx * 140);
-    });
-    onShowToast(exportSlides.length > 1 ? `Скачиваем ${exportSlides.length} слайдов` : 'Фото сохранено в телефон');
-  };
-
-  const handleNativeShare = async () => {
-    if (!exportSlides.length) return;
-    const files = exportSlides
-      .filter((s) => s.blob)
-      .map((s) => new File([s.blob!], s.fileName, { type: s.mime }));
-    if (navigator.share && files.length && navigator.canShare?.({ files })) {
-      try {
-        await navigator.share({
-          title: editorState.projectName,
-          text: editorState.postCaptionText || editorState.projectName,
-          files,
-        });
-        onShowToast('Готово!');
-        return;
-      } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') {
-          onShowToast('Поделиться отменено — можно скачать файлы ниже');
-          return;
-        }
-      }
-    }
-    handleSaveAllToPhone();
-  };
 
   const selectedSlotState = editorState.selectedSlotId
     ? editorState.slotStates[editorState.selectedSlotId]
@@ -514,16 +463,17 @@ export function CollageEditor({
           title="Сохранить проект"
         >
           <Save className="w-4 h-4" />
-          <span className="hidden @md:inline">Сохранить</span>
+          <span className="hidden @md:inline">Проект</span>
         </button>
 
         <button
           type="button"
-          onClick={() => handleOpenExport(exportFormat)}
+          disabled={exportBusy}
+          onClick={() => download(editorState, exportFormat)}
           className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-[#0BFF11] px-3 text-xs font-extrabold text-[#070B0D] shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
-          <span>Готово</span>
+          <span>{exportBusy ? 'Готовим…' : 'Экспорт'}</span>
         </button>
       </header>
 
@@ -549,8 +499,7 @@ export function CollageEditor({
       </div>
 
       {/* Tool dock */}
-      <div className="border-t border-[#232F36] bg-[#0E1417] px-3 pt-2.5 pb-safe space-y-3">
-        <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+      <div className="border-t border-[#232F36] bg-[#0E1417] px-3 pt-2.5 pb-safe space-y-3 max-h-[50dvh] overflow-y-auto">
           <div className="flex gap-1.5">
             {toolTabs.map((t) => (
               <button
@@ -563,7 +512,7 @@ export function CollageEditor({
                     isDrawingInversion: t.id === 'INVERSION',
                   }))
                 }
-                className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-xl px-3 text-xs font-bold transition ${
+                className={`min-w-0 flex-1 min-h-12 flex flex-col sm:flex-row justify-center items-center gap-1 rounded-xl text-[11px] sm:text-sm font-bold transition ${
                   editorState.activeToolTab === t.id
                     ? 'bg-[#0BFF11] text-[#070B0D]'
                     : 'bg-[#151D22] border border-[#232F36] text-[#A7B5BC]'
@@ -574,15 +523,6 @@ export function CollageEditor({
               </button>
             ))}
           </div>
-
-          <button
-            type="button"
-            onClick={() => multiPhotoInputRef.current?.click()}
-            className="min-h-[40px] shrink-0 rounded-xl border border-[#232F36] bg-[#151D22] px-2.5 text-xs font-bold text-[#0BFF11]"
-          >
-            Все фото ({tpl.slots.length})
-          </button>
-        </div>
 
         <input
           ref={singlePhotoInputRef}
@@ -616,6 +556,7 @@ export function CollageEditor({
         {/* PHOTOS TAB */}
         {editorState.activeToolTab === 'PHOTOS' && (
           <div className="space-y-2.5 pb-2">
+            {tpl.slots.length > 1 && <button className="action-alt" onClick={() => multiPhotoInputRef.current?.click()}>Загрузить все фото ({tpl.slots.length})</button>}
             {selectedSlotState ? (
               <>
                 <div className="flex flex-wrap gap-2">
@@ -702,7 +643,7 @@ export function CollageEditor({
                 </div>
 
                 {effectiveProTools && (
-                  <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+                  <div className="flex flex-wrap gap-1.5">
                     {TONE_PRESETS.map((p) => (
                       <button
                         key={p.id}
@@ -943,6 +884,11 @@ export function CollageEditor({
         {/* LAYOUT TAB */}
         {editorState.activeToolTab === 'LAYOUT' && (
           <div className="space-y-3 pb-2">
+            <label className="flex items-center justify-between gap-2 text-sm">Формат экспорта
+              <select value={exportFormat} className="rounded-xl p-3 bg-[#151D22]" onChange={e => setExportFormat(e.target.value as typeof exportFormat)}>
+                <option value="JPEG_PHOTO">Фото JPG</option><option value="PNG_FILE">Файл PNG</option>
+              </select>
+            </label>
             <div className="flex flex-wrap gap-2">
               {tpl.slideCount > 1 && (
                 <button
@@ -1111,72 +1057,11 @@ export function CollageEditor({
         </div>
       )}
 
-      {/* Export Modal */}
-      {showExportModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end @md:items-center justify-center p-0 @md:p-4">
-          <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl @md:rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-white">Экспорт макета</h3>
-              <button
-                type="button"
-                onClick={() => setShowExportModal(false)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg bg-[#151D22] text-[#A7B5BC]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { id: 'JPEG_PHOTO' as const, label: 'Фото (JPG)' },
-                { id: 'PNG_FILE' as const, label: 'Файл (PNG без потерь)' },
-              ].map((fmt) => (
-                <button
-                  key={fmt.id}
-                  type="button"
-                  onClick={() => {
-                    setExportFormat(fmt.id);
-                    handleOpenExport(fmt.id);
-                  }}
-                  className={`min-h-[44px] rounded-xl text-xs font-bold border ${
-                    exportFormat === fmt.id
-                      ? 'border-[#0BFF11] bg-[#151D22] text-[#0BFF11]'
-                      : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
-                  }`}
-                >
-                  {fmt.label}
-                </button>
-              ))}
-            </div>
-
-            {exportBusy ? (
-              <div className="py-10 text-center text-xs text-[#A7B5BC]">
-                Готовим {tpl.slideCount > 1 ? `${tpl.slideCount} слайдов` : 'финальное фото'}...
-              </div>
-            ) : (
-              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
-                {exportSlides.map((s, idx) => (
-                  <div
-                    key={s.fileName}
-                    className="shrink-0 w-32 rounded-xl border border-[#232F36] bg-[#070B0D] p-1.5 space-y-1.5"
-                  >
-                    <img
-                      src={s.dataUrl}
-                      alt={`Слайд ${idx + 1}`}
-                      className="w-full h-36 object-contain rounded-lg"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadSlide(s)}
-                      className="w-full min-h-[36px] rounded-lg bg-[#151D22] text-xs font-bold text-white"
-                    >
-                      Скачать #{idx + 1}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
+      {exportSlides.length > 0 && (
+        <ExportResult slides={exportSlides} close={close} caption={editorState.postCaptionText}>
+          <details className="menu-group">
+            <summary className="menu-row">Подпись и текст поста</summary>
+            <div className="p-3 space-y-2">
             <div>
               <label className="block text-xs font-bold text-[#A7B5BC] mb-1">
                 Подпись к посту
@@ -1191,36 +1076,13 @@ export function CollageEditor({
                 className="w-full rounded-xl border border-[#232F36] bg-[#151D22] p-3 text-xs text-white outline-none focus:border-[#0BFF11]"
               />
             </div>
-
-            <div className="space-y-2">
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={exportBusy || !exportSlides.length}
-                  onClick={handleSaveAllToPhone}
-                  className="min-h-[48px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0BFF11] px-3 text-xs font-extrabold text-[#070B0D] disabled:opacity-50"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Сохранить в телефон</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={exportBusy || !exportSlides.length}
-                  onClick={handleNativeShare}
-                  className="min-h-[48px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#01A824] bg-[#151D22] px-3 text-xs font-bold text-[#0BFF11] disabled:opacity-50"
-                >
-                  <Share2 className="w-4 h-4" />
-                  <span>Поделиться</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid">
                 <button
                   type="button"
                   disabled={!exportSlides[0]}
                   onClick={() => {
                     if (!exportSlides[0]) return;
-                    setShowExportModal(false);
+                    close();
                     onSendToAiWithPhoto(
                       exportSlides[0].dataUrl,
                       `Напиши пост по этому фото для макета «${editorState.projectName}».`
@@ -1229,17 +1091,16 @@ export function CollageEditor({
                   className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#232F36] bg-[#151D22] px-3 text-xs font-bold text-[#0BFF11] hover:border-[#01A824] disabled:opacity-50"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>Текст в ИИ</span>
+                  <span>Написать пост по фото</span>
                 </button>
-
-
               </div>
-
+            </div>
+          </details>
               {editorState.linkedTaskId && onReturnToTask && (
                 <button
                   type="button"
                   onClick={() => {
-                    setShowExportModal(false);
+                    close();
                     onReturnToTask(editorState.linkedTaskId!);
                   }}
                   className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#0BFF11] bg-[#151D22] text-sm font-extrabold text-[#0BFF11]"
@@ -1248,9 +1109,7 @@ export function CollageEditor({
                   <span>Вернуться к задаче и сдать работу</span>
                 </button>
               )}
-            </div>
-          </div>
-        </div>
+        </ExportResult>
       )}
     </div>
   );

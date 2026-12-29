@@ -507,7 +507,7 @@ export function TemplatesScreen({
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
           {filteredTemplates.map((tpl) => {
-            const sourceLabel = tpl.isOfficialTemplate ? 'Официальный' : tpl.isUserCustomTemplate ? 'Свой' : 'Базовый';
+            const sourceLabel = tpl.isOfficialTemplate ? 'Официально' : tpl.isUserCustomTemplate ? 'Свой' : 'Базовый';
             const slotsCount = tpl.slots?.length || 1;
             const bottomMeta =
               tpl.slideCount > 1 ? `${slotsCount} фото • ${tpl.slideCount} сл.` : `${slotsCount} фото`;

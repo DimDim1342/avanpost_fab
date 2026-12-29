@@ -414,22 +414,7 @@ export function CreateHubScreen({
   };
 
   if (subView === 'AI') {
-    return (
-      <div className="flex flex-col">
-        <div className="px-4 py-2 border-b border-[#232F36] bg-[#0E1417] flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => onChangeSubView('HUB')}
-            className="min-h-[40px] inline-flex items-center gap-1.5 text-xs font-bold text-[#A7B5BC] hover:text-white"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Назад в «Создать»</span>
-          </button>
-          <span className="text-xs font-bold text-[#0BFF11]">Помощник пресс-службы</span>
-        </div>
-        {renderAiScreen()}
-      </div>
-    );
+    return renderAiScreen();
   }
 
   return (
@@ -465,7 +450,7 @@ export function CreateHubScreen({
           <h2 className="font-['Dela_Gothic_One'] text-base text-white">
             {subView === 'PROJECTS' ? 'Мои проекты' : 'Все шаблоны'}
           </h2>
-          <div className="w-20" />
+          <div className="hidden sm:block w-20" />
         </div>
       )}
 
@@ -742,14 +727,14 @@ export function CreateHubScreen({
             <div className="flex gap-1.5">
               {[
                 { id: 'ALL' as const, label: `Все (${templates.length})` },
-                { id: 'OFFICIAL' as const, label: `Отряда (${officialTemplates.length})` },
+                { id: 'OFFICIAL' as const, label: `Официально (${officialTemplates.length})` },
                 { id: 'MINE' as const, label: `Мои (${myTemplates.length})` },
               ].map((t) => (
                 <button
                   key={t.id}
                   type="button"
                   onClick={() => setTplTab(t.id)}
-                  className={`min-h-[44px] rounded-xl px-3.5 text-xs font-bold border transition ${
+                  className={`min-h-[44px] rounded-xl px-2 text-xs font-bold border transition ${
                     tplTab === t.id
                       ? 'border-[#0BFF11] bg-[#0BFF11] text-[#070B0D]'
                       : 'border-[#232F36] bg-[#0E1417] text-[#A7B5BC] hover:text-white'
@@ -798,7 +783,7 @@ export function CreateHubScreen({
                       <span
                         className={tpl.isUserCustomTemplate ? 'text-[#FF009D]' : 'text-[#0BFF11]'}
                       >
-                        {tpl.isUserCustomTemplate ? 'Свой' : 'Отряда'}
+                        {tpl.isUserCustomTemplate ? 'Свой' : 'Официально'}
                       </span>
                       <div className="flex items-center gap-1">
                         {isStaff && tpl.isUserCustomTemplate && onPublishOfficialTemplate && (
@@ -841,13 +826,13 @@ export function CreateHubScreen({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+                  <div className="grid grid-cols-1 @2xl:grid-cols-2 gap-1.5 pt-1">
                     <button
                       type="button"
                       onClick={() => onStartWizard(tpl.mode, tpl)}
                       className="min-h-[40px] rounded-xl bg-[#0BFF11] text-[11px] font-extrabold text-[#070B0D]"
                     >
-                      Из фото
+                      Добавить фото
                     </button>
                     <button
                       type="button"

@@ -5,7 +5,7 @@ import {
   Check,
   Copy,
   ExternalLink,
-  HelpCircle,
+  KeyRound,
   History,
   ImagePlus,
   Layers,
@@ -21,9 +21,9 @@ import {
   X,
 } from 'lucide-react';
 import {
-  AVANPOST_PROMPTS,
+
   DEFAULT_TRAINING_CONTEXT,
-  buildCombinedPromptRequest,
+
 } from '../data/avanpostData';
 import { fileToDataUrl } from '../lib/canvasEditor';
 import { AiChatMessage, AiProviderId, AppSettings, SquadSong, UserProfile } from '../types';
@@ -117,78 +117,16 @@ interface ProviderStatusMap {
   mistral: boolean;
 }
 
-const AI_PROVIDER_GUIDE: Array<{
-  id: Exclude<AiProviderId, 'auto'>;
-  name: string;
-  badge: string;
-  envName: string;
-  url: string;
-  pros: string;
-  cons: string;
-  steps: string[];
-}> = [
-  {
-    id: 'gemini',
-    name: 'Google Gemini (AI Studio)',
-    badge: 'Лучший для фото',
-    envName: 'GEMINI_API_KEY',
-    url: 'https://aistudio.google.com/apikey',
-    pros: 'Отлично понимает русский язык, живой стиль отряда и точно разбирает детали на прикреплённых фото.',
-    cons: 'В РФ чаще всего требует VPN при создании ключа; на бесплатном тарифе есть лимит запросов в минуту.',
-    steps: [
-      'Откройте Google AI Studio (aistudio.google.com/apikey) под Google-аккаунтом.',
-      'Нажмите «Create API key» → выберите проект → скопируйте ключ.',
-      'Админ добавляет ключ на сервер в Settings → Secrets (или .env) как GEMINI_API_KEY.',
-    ],
-  },
-  {
-    id: 'groq',
-    name: 'Groq (Llama 3.3 / Llama 4)',
-    badge: 'Самый быстрый',
-    envName: 'GROQ_API_KEY',
-    url: 'https://console.groq.com/keys',
-    pros: 'Отвечает за 0.5–1 секунду, щедрый бесплатный лимит без привязки карты.',
-    cons: 'Текст чуть суше, чем у Gemini; для входа в консоль часто нужен VPN.',
-    steps: [
-      'Зарегистрируйтесь на console.groq.com.',
-      'Перейдите в «API Keys» → «Create API Key».',
-      'Админ добавляет ключ на сервер как GROQ_API_KEY.',
-    ],
-  },
-  {
-    id: 'openrouter',
-    name: 'OpenRouter (:free модели)',
-    badge: 'Много бесплатных моделей',
-    envName: 'OPENROUTER_API_KEY',
-    url: 'https://openrouter.ai/keys',
-    pros: 'Один ключ даёт доступ сразу к Gemma 3, Llama 3.3 и Qwen с пометкой :free.',
-    cons: 'Бесплатный лимит (~50–200 запросов/день), вечером бесплатные модели иногда отвечают медленнее.',
-    steps: [
-      'Зайдите на openrouter.ai и войдите через Google/GitHub.',
-      'В разделе «Keys» создайте новый ключ (без пополнения баланса).',
-      'Админ добавляет ключ на сервер как OPENROUTER_API_KEY.',
-    ],
-  },
-  {
-    id: 'mistral',
-    name: 'Mistral AI (La Plateforme)',
-    badge: 'Часто без VPN',
-    envName: 'MISTRAL_API_KEY',
-    url: 'https://console.mistral.ai/api-keys',
-    pros: 'Хороший грамотный русский язык, поддерживает фото (Pixtral) и часто работает напрямую без VPN.',
-    cons: 'Бесплатный тариф просит подтверждение телефона и имеет лимит запросов в секунду.',
-    steps: [
-      'Создайте аккаунт на console.mistral.ai и выберите бесплатный план.',
-      'В разделе «API keys» нажмите «Create new key».',
-      'Админ добавляет ключ на сервер как MISTRAL_API_KEY.',
-    ],
-  },
-];
+import { AiConnections, ChatProjects } from './AiConnections';
+
+function isOldFailure(msg: Pick<AiChatMessage, 'role' | 'postText'>) {
+  return msg.role === 'assistant' && /^(Ни один ИИ-ключ|Ключ .+ не задан|Не удалось получить ответ от ИИ|Ошибка обращения к серверу ИИ)/i.test(msg.postText);
+}
 
 export function AiChatScreen({
-  profile,
+  profile, onBack,
   settings,
-  messages,
+  messages: storedMessages,
   songs,
   isLiteMode,
   linkedTaskTitle,
@@ -207,6 +145,7 @@ export function AiChatScreen({
   onShowToast,
 }: {
   profile: UserProfile;
+  onBack: () => void;
   settings: AppSettings;
   messages: AiChatMessage[];
   songs: SquadSong[];
@@ -226,10 +165,8 @@ export function AiChatScreen({
   onRefreshCloud: () => void;
   onShowToast: (msg: string) => void;
 }) {
-  // Stage 08 clean flow: HUB (presets + free question) | BUILDER (structured post form) | CHAT | HISTORY
-  const [subMode, setSubMode] = useState<'HUB' | 'BUILDER' | 'CHAT' | 'HISTORY'>(() =>
-    messages.length > 0 ? 'CHAT' : 'HUB'
-  );
+  const messages = storedMessages.filter(m => !isOldFailure(m));
+  const [subMode, setSubMode] = useState<'HUB' | 'BUILDER' | 'CHAT' | 'HISTORY'>('HUB');
   const [promptInput, setPromptInput] = useState('');
   const [sending, setSending] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -252,7 +189,7 @@ export function AiChatScreen({
   const [customApiKeys, setCustomApiKeys] = useState(loadCustomApiKeys);
   const [settingsTab, setSettingsTab] = useState<'MODEL' | 'SONGS'>('MODEL');
   const [showChatGptModal, setShowChatGptModal] = useState(false);
-  const [showAiGuideModal, setShowAiGuideModal] = useState(false);
+  const [health, setHealth] = useState<'loading' | 'ready' | 'offline'>('loading');
   const [attachedPhoto, setAttachedPhoto] = useState<string | null>(pendingImageDataUrl || null);
   const [providerStatus, setProviderStatus] = useState<ProviderStatusMap>({
     gemini: false,
@@ -260,7 +197,14 @@ export function AiChatScreen({
     openrouter: false,
     mistral: false,
   });
-
+  const provider = settings.aiProvider || 'auto';
+  const hasKey = (id: CustomApiKeyProvider) => Boolean(customApiKeys[id]?.trim() || providerStatus[id]);
+  const anyKey = (Object.keys(providerStatus) as CustomApiKeyProvider[]).some(hasKey);
+  const canGenerate = provider === 'auto' ? anyKey : hasKey(provider);
+  const openKeys = () => {
+    setSettingsTab('MODEL');
+    setShowSettingsModal(true);
+  };
   // Songs editor state inside Settings gear modal
   const [newSongArtist, setNewSongArtist] = useState('');
   const [newSongTitle, setNewSongTitle] = useState('');
@@ -274,15 +218,13 @@ export function AiChatScreen({
 
   const refreshProviderHealth = async () => {
     try {
-      const resp = await fetch('/api/health', { cache: 'no-store' });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data?.providers) {
-          setProviderStatus(data.providers);
-        }
-      }
+      const resp = await fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(9000) });
+      const data = await resp.json();
+      if (!resp.ok || !data?.providers) throw new Error();
+      setProviderStatus(data.providers);
+      setHealth('ready');
     } catch {
-      // Offline
+      setHealth('offline');
     }
   };
 
@@ -323,7 +265,8 @@ export function AiChatScreen({
   const sendToAi = async (userText: string, imgData?: string | null, clearDrafts = true) => {
     const cleanPrompt = userText.trim();
     if (!cleanPrompt && !imgData) return;
-
+    if (sending) return;
+    if (!canGenerate) { openKeys(); return; }
     const prevPromptInput = promptInput;
     setFailedRequest(null);
 
@@ -355,7 +298,7 @@ export function AiChatScreen({
         body: JSON.stringify({
           actorId: profile.profileId,
           session: profile.session,
-          userApiKeys: customApiKeys,
+          userApiKeys: provider === 'auto' ? customApiKeys : { [provider]: customApiKeys[provider] },
 
           prompt: cleanPrompt || 'Напиши пост по прикреплённому изображению в стиле ССО «Авангард».',
           history: messages.slice(-6).map((m) => ({
@@ -370,8 +313,11 @@ export function AiChatScreen({
       });
       clearTimeout(timeout);
       const json = await resp.json();
-      if (!resp.ok) {
-        const errMsg = json.error || 'Не удалось получить ответ от сервера ИИ.';
+      if (!resp.ok || !(json.postText || json.text)?.trim() || isOldFailure({role:'assistant', postText: json.postText || json.text || ''})) {
+        const errMsg = resp.status === 429 ? 'Слишком много запросов. Попробуй чуть позже.'
+          : resp.status === 401 ? 'Войди в профиль заново.'
+          : 'Нет ответа от помощника. Проверь API-ключ или открой ChatGPT.';
+        if (resp.status === 503) refreshProviderHealth();
         setFailedRequest({ text: cleanPrompt, img: imgData, reason: errMsg });
         if (clearDrafts && prevPromptInput) setPromptInput(prevPromptInput);
         onShowToast(errMsg);
@@ -407,23 +353,7 @@ export function AiChatScreen({
     }
   };
 
-  const handleCopyPromptAndOpenChatGpt = async (targetUrl: string) => {
-    const combined = buildCombinedPromptRequest({
-      postType,
-      whatHappened: whatHappened || linkedTaskTitle || promptInput,
-      whoParticipated,
-      detailsOrResult: detailsOrResult || linkedTaskPrompt || '',
-      songs,
-    });
-    try {
-      await navigator.clipboard.writeText(combined);
-      onShowToast('Промт, конструктор и песни скопированы в буфер!');
-    } catch {
-      // Ignore clipboard restriction
-    }
-    window.open(targetUrl, '_blank', 'noopener,noreferrer');
-    setShowChatGptModal(false);
-  };
+
 
   const handleAddSong = () => {
     if (!newSongArtist.trim() || !newSongTitle.trim()) return;
@@ -457,23 +387,15 @@ export function AiChatScreen({
   };
 
   return (
-    <div className="flex flex-col min-h-[calc(100dvh-160px)] bg-[#070B0D]">
+    <div className="flex flex-col min-h-[calc(100dvh-160px)] max-w-2xl w-full mx-auto bg-[#070B0D]">
       {/* Compact Header (zero cluttered pills/sub-tabs on main hub) */}
       <div className="border-b border-[#232F36] bg-[#0E1417] px-3.5 py-2.5 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0 flex items-center gap-2">
-            {subMode !== 'HUB' ? (
-              <button
-                type="button"
-                onClick={() => setSubMode('HUB')}
-                className="min-h-[36px] inline-flex items-center gap-1 rounded-lg px-1.5 text-xs font-bold text-[#A7B5BC] hover:text-white shrink-0"
-              >
-                <ArrowLeft className="w-4 h-4 text-[#0BFF11]" />
-                <span>Назад</span>
-              </button>
-            ) : (
-              <Sparkles className="w-4 h-4 text-[#0BFF11] shrink-0" />
-            )}
+            <button type="button" className="icon-action" aria-label={subMode === 'HUB' ? 'К созданию' : 'К помощнику'}
+              onClick={() => subMode === 'HUB' ? onBack() : setSubMode('HUB')}>
+              <ArrowLeft size={19} />
+            </button>
             <div className="min-w-0">
               <p className="text-xs font-extrabold text-white truncate">
                 {subMode === 'BUILDER'
@@ -481,8 +403,8 @@ export function AiChatScreen({
                   : subMode === 'HISTORY'
                   ? 'Заготовки постов'
                   : subMode === 'CHAT'
-                  ? 'Диалог с помощником'
-                  : 'Помощник пресс-службы'}
+                  ? 'Диалог'
+                  : 'Помощник'}
               </p>
               {linkedTaskTitle && (
                 <p className="text-[11px] font-bold text-[#0BFF11] truncate">{linkedTaskTitle}</p>
@@ -511,7 +433,7 @@ export function AiChatScreen({
                 refreshProviderHealth();
                 setShowSettingsModal(true);
               }}
-              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-[#232F36] bg-[#151D22] text-[#A7B5BC] hover:text-[#0BFF11]"
+              className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl border border-[#232F36] bg-[#151D22] text-[#A7B5BC] hover:text-[#0BFF11]"
               aria-label="Настройки ИИ и музыки"
             >
               <Settings className="w-4 h-4" />
@@ -533,10 +455,10 @@ export function AiChatScreen({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={applyLinkedTaskToForm}
+                onClick={canGenerate ? applyLinkedTaskToForm : openKeys}
                 className="rounded-lg bg-[#0BFF11] px-2.5 py-1 text-[11px] font-extrabold text-[#070B0D]"
               >
-                Применить
+                {canGenerate ? "Применить" : "Подключить ИИ"}
               </button>
               <button
                 type="button"
@@ -550,8 +472,26 @@ export function AiChatScreen({
         )}
       </div>
 
+      {!canGenerate && subMode !== 'HISTORY' && (
+        <section className="p-4 space-y-4">
+          <div className="space-y-2" role="status">
+            <h2 className="screen-title">{anyKey ? 'Выбери подключённый сервис' : health === 'loading' ? 'Проверяем доступ…' : health === 'offline' ? 'Нет связи с помощником' : 'У тебя нет API-ключа'}</h2>
+            <p className="text-sm text-[#A7B5BC]">Открой проект отряда в ChatGPT и напиши тему своими словами.</p>
+          </div>
+          <ChatProjects />
+          <div className="border-t border-[#232F36] pt-4 space-y-3">
+            <h3 className="font-bold">Хочешь писать здесь?</h3>
+            <p className="text-sm text-[#A7B5BC]">Для встроенного помощника нужен API-ключ от одной нейросети.</p>
+            <button className="action-main" onClick={openKeys}><KeyRound size={18}/>{anyKey ? 'Выбрать сервис' : 'Подключить API-ключ'}</button>
+            {health === 'offline' && <button className="action-alt" onClick={refreshProviderHealth}>Проверить ещё раз</button>}
+          </div>
+        </section>
+      )}
+      {subMode === 'HUB' && messages.length > 0 && <div className="px-4 pt-3">
+        <button className="action-alt" onClick={() => setSubMode('CHAT')}><History size={17}/>{canGenerate ? "Продолжить диалог" : "Посмотреть диалог"}</button>
+      </div>}
       {/* MODE 0: Clean Hub (Stage 08 Screen 1) */}
-      {subMode === 'HUB' && (
+      {canGenerate && subMode === 'HUB' && (
         <div className="flex-1 flex flex-col justify-between px-3.5 py-3.5 space-y-4">
           <div className="space-y-3">
             {/* 1 Main Action */}
@@ -599,28 +539,7 @@ export function AiChatScreen({
               </div>
             </div>
 
-            {/* Secondary links row */}
-            <div className="flex items-center justify-between gap-2 px-1">
-              <button
-                type="button"
-                onClick={() => setShowChatGptModal(true)}
-                className="min-h-[40px] inline-flex items-center gap-1.5 text-xs font-bold text-[#0BFF11]"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Открыть в ChatGPT без ключа</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  refreshProviderHealth();
-                  setShowAiGuideModal(true);
-                }}
-                className="min-h-[40px] inline-flex items-center gap-1 text-xs font-semibold text-[#A7B5BC] hover:text-white"
-              >
-                <HelpCircle className="w-3.5 h-3.5" />
-                <span>Справка ИИ</span>
-              </button>
-            </div>
+            <button className="action-alt" onClick={() => setShowChatGptModal(true)}><ExternalLink size={16}/>Проекты ChatGPT</button>
           </div>
 
           {/* Direct free-form prompt bar at bottom */}
@@ -692,7 +611,7 @@ export function AiChatScreen({
       )}
 
       {/* MODE 1: Clean 3-Field Post Composer (Stage 08 Screen 2) */}
-      {subMode === 'BUILDER' && (
+      {canGenerate && subMode === 'BUILDER' && (
         <div className="flex-1 px-3.5 py-3.5 space-y-3">
           <div className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-4 space-y-3.5">
             <div>
@@ -777,7 +696,7 @@ export function AiChatScreen({
                 className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#232F36] bg-[#151D22] py-2.5 text-xs font-bold text-white hover:border-[#01A824]"
               >
                 <ExternalLink className="w-3.5 h-3.5 text-[#0BFF11]" />
-                <span>Скопировать промт для ChatGPT</span>
+                <span>Открыть ChatGPT</span>
               </button>
             </div>
           </div>
@@ -927,7 +846,7 @@ export function AiChatScreen({
             )}
           </div>
 
-          {/* Input composer */}
+          {canGenerate && (
           <div className="sticky bottom-[60px] border-t border-[#232F36] bg-[#0E1417] p-2.5 space-y-2">
             {effectiveImage && (
               <div className="flex items-center justify-between rounded-xl border border-[#232F36] bg-[#151D22] p-2">
@@ -1008,7 +927,7 @@ export function AiChatScreen({
                 </button>
               </div>
             )}
-          </div>
+          </div>)}
         </div>
       )}
 
@@ -1123,29 +1042,7 @@ export function AiChatScreen({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-xs text-[#A7B5BC] leading-relaxed">
-              Мы скопируем в буфер системный промт «Авангарда», данные из анкеты и список отрядных песен — вам останется только нажать «Вставить».
-            </p>
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => handleCopyPromptAndOpenChatGpt(AVANPOST_PROMPTS.CHATGPT_PROJECT_URL)}
-                className="w-full min-h-[44px] flex items-center justify-between rounded-xl bg-[#0BFF11] px-4 py-3 text-xs font-extrabold text-[#070B0D]"
-              >
-                <span>Проект: Посты ССО «Авангард»</span>
-                <ExternalLink className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  handleCopyPromptAndOpenChatGpt(AVANPOST_PROMPTS.BIRTHDAY_CHATGPT_CARDS_URL)
-                }
-                className="w-full min-h-[44px] flex items-center justify-between rounded-xl border border-[#232F36] bg-[#151D22] px-4 py-3 text-xs font-bold text-white"
-              >
-                <span>Проект: Открытки ко Дню рождения</span>
-                <ExternalLink className="w-4 h-4 text-[#0BFF11]" />
-              </button>
-            </div>
+            <ChatProjects />
           </div>
         </div>
       )}
@@ -1153,13 +1050,13 @@ export function AiChatScreen({
       {/* Gear Settings Modal: 2 compact tabs (Model/Style | Songs DB) */}
       {showSettingsModal && (
         <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end @md:items-center justify-center p-0 @md:p-4">
-          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-t-3xl @md:rounded-2xl border border-[#232F36] bg-[#0E1417] p-4 space-y-3.5">
-            <div className="flex items-center justify-between">
+          <div role="dialog" aria-modal="true" aria-label="Настройки ИИ" className="sheet-panel space-y-3.5">
+            <div className="flex items-center justify-between sticky top-0 bg-[#0E1417] py-2 z-10">
               <h3 className="text-base font-extrabold text-white">Настройки ИИ</h3>
               <button
                 type="button"
                 onClick={() => setShowSettingsModal(false)}
-                className="p-1.5 rounded-lg bg-[#151D22] text-[#A7B5BC]"
+                className="icon-action" aria-label="Закрыть настройки"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1175,7 +1072,7 @@ export function AiChatScreen({
                     : 'border border-[#232F36] bg-[#151D22] text-[#A7B5BC]'
                 }`}
               >
-                Модель и стиль
+                Подключение
               </button>
               <button
                 type="button"
@@ -1192,65 +1089,17 @@ export function AiChatScreen({
 
             {settingsTab === 'MODEL' ? (
               <div className="space-y-3">
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-[#A7B5BC]">Провайдер ИИ</label>
-                    <button
-                      type="button"
-                      onClick={() => setShowAiGuideModal(true)}
-                      className="text-[11px] font-bold text-[#0BFF11]"
-                    >
-                      Сравнить ИИ →
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {[
-                      { id: 'auto' as const, label: 'Авто (первый рабочий)', active: Object.values(providerStatus).some(Boolean) },
-                      { id: 'gemini' as const, label: 'Google Gemini', active: providerStatus.gemini },
-                      { id: 'groq' as const, label: 'Groq (Llama)', active: providerStatus.groq },
-                      { id: 'openrouter' as const, label: 'OpenRouter Free', active: providerStatus.openrouter },
-                      { id: 'mistral' as const, label: 'Mistral AI', active: providerStatus.mistral },
-                    ].map((p) => {
-                      const selected = (settings.aiProvider || 'auto') === p.id;
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => onUpdateSettings({ aiProvider: p.id })}
-                          className={`rounded-xl py-2 px-2.5 text-left border ${
-                            selected
-                              ? 'border-[#0BFF11] bg-[#151D22] text-white'
-                              : 'border-[#232F36] bg-[#070B0D] text-[#A7B5BC]'
-                          } ${p.id === 'auto' ? 'col-span-2' : ''}`}
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-xs font-bold truncate">{p.label}</span>
-                            <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${
-                                (p.active || (p.id === 'auto' ? Object.values(customApiKeys).some(Boolean) : customApiKeys[p.id])) ? 'bg-[#0BFF11]' : 'bg-[#232F36]'
-                              }`}
-                            />
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <details className="space-y-2 text-sm">
-                  <summary>Личные ключи ИИ на этом устройстве</summary>
-                  {AI_PROVIDER_GUIDE.map(({ id, name }) => (
-                    <label className="block" key={id}>{name}
-                      <input type="password" autoComplete="off" className="mt-1 w-full rounded-lg bg-[#151D22] p-3"
-                        value={customApiKeys[id] || ''}
-                        onChange={event => {
-                          const next = { ...customApiKeys, [id]: event.target.value.trim() };
-                          setCustomApiKeys(next);
-                          persistCustomApiKeys(next);
-                        }} />
-                    </label>
-                  ))}
-                </details>
+                <AiConnections keys={customApiKeys} server={providerStatus} selected={provider}
+                  save={(aiProvider, keys) => {
+                    setCustomApiKeys(keys);
+                    persistCustomApiKeys(keys);
+                    onUpdateSettings({ aiProvider });
+                    if (aiProvider !== 'auto' || Object.values(keys).some(Boolean) || Object.values(providerStatus).some(Boolean)) setShowSettingsModal(false);
+                  }} />
+                <details className="menu-group">
+                  <summary className="menu-row">Стиль постов и другие настройки</summary>
+                  <div className="p-3 space-y-3">
+                  <h4 className="text-sm font-bold">Модель Gemini</h4>
                 <div className="grid grid-cols-2 gap-2">
                   {[
                     { id: 'gemini-4-hydrogen' as const, label: 'Умный (точный)' },
@@ -1320,6 +1169,8 @@ export function AiChatScreen({
                     className="w-full rounded-xl border border-[#232F36] bg-[#151D22] p-2.5 text-xs text-white outline-none focus:border-[#0BFF11]"
                   />
                 </div>
+                  </div>
+                </details>
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -1416,94 +1267,7 @@ export function AiChatScreen({
         </div>
       )}
 
-      {/* AI Providers Comparison & Instructions Modal */}
-      {showAiGuideModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end @md:items-center justify-center p-0 @md:p-4">
-          <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-t-3xl @md:rounded-2xl border border-[#232F36] bg-[#0E1417] p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-base font-extrabold text-white">Бесплатные ИИ: инструкции и сравнение</h3>
-                <p className="text-[11px] text-[#A7B5BC]">
-                  Что выбрать для ССО «Авангард» и как получить бесплатный ключ
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAiGuideModal(false)}
-                className="p-1.5 rounded-lg bg-[#151D22] text-[#A7B5BC]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            <div className="rounded-xl border border-[#01A824] bg-[#151D22] p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-[#0BFF11]">Вариант 0 — вообще без API-ключа</span>
-                <span className="text-[11px] font-extrabold text-[#0BFF11]">Для всех бойцов</span>
-              </div>
-              <p className="text-xs text-[#A7B5BC] leading-relaxed">
-                Нажмите «Скопировать промт для ChatGPT» — приложение само подставит стиль отряда, данные анкеты и базу песен.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowAiGuideModal(false);
-                  setShowChatGptModal(true);
-                }}
-                className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0BFF11] py-2 text-xs font-extrabold text-[#070B0D]"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Открыть проект ChatGPT</span>
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              {AI_PROVIDER_GUIDE.map((item) => {
-                const isActiveOnServer = providerStatus[item.id];
-                return (
-                  <div key={item.id} className="rounded-xl border border-[#232F36] bg-[#151D22] p-3.5 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h4 className="text-xs font-extrabold text-white">{item.name}</h4>
-                          <span className="text-[11px] font-bold text-[#0BFF11]">· {item.badge}</span>
-                        </div>
-                        <p className="text-[11px] font-mono text-[#A7B5BC] mt-0.5">{item.envName}</p>
-                      </div>
-                      <span
-                        className={`text-[11px] font-bold shrink-0 ${
-                          isActiveOnServer ? 'text-[#0BFF11]' : 'text-[#A7B5BC]'
-                        }`}
-                      >
-                        {isActiveOnServer ? 'Активен ✓' : 'Не задан'}
-                      </span>
-                    </div>
-
-                    <p className="text-xs text-[#A7B5BC] leading-relaxed">
-                      <span className="text-[#0BFF11] font-bold">+ </span>
-                      {item.pros}
-                    </p>
-                    <p className="text-xs text-[#A7B5BC] leading-relaxed">
-                      <span className="text-[#FF009D] font-bold">− </span>
-                      {item.cons}
-                    </p>
-
-                    <a
-                      href={item.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0BFF11]"
-                    >
-                      <span>Получить ключ</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
