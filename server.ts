@@ -617,7 +617,7 @@ async function startServer() {
 
       // Body validations
       const userPrompt = String(prompt ?? '').slice(0, 5000).trim();
-      const cleanSystemInstruction = String(systemInstruction ?? '').slice(0, 4000);
+      const cleanSystemInstruction = String(systemInstruction ?? '').slice(0, 24000);
       const cleanHistory = Array.isArray(history)
         ? history.slice(-15).map((m: { role?: string; text?: string }) => ({
             role: m?.role === 'user' ? 'user' : 'assistant',
