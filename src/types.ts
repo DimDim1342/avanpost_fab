@@ -340,6 +340,7 @@ export interface PushCategoryPreferences {
 }
 
 export interface AppSettings {
+  tabletDockSide?: 'left' | 'right';
   isLiteMode: boolean;
   isLiteModeExplicit?: boolean;
   alwaysShowAllTools?: boolean;

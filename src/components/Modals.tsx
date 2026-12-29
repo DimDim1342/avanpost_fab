@@ -45,6 +45,7 @@ import {
 } from '../types';
 
 export function ProfileModal({
+  dockSide, onDockSideChange,
   profile,
   roster,
   syncingCloud,
@@ -55,6 +56,8 @@ export function ProfileModal({
   onClose,
   onShowToast,
 }: {
+  dockSide?: 'left' | 'right';
+  onDockSideChange: (side: 'left' | 'right') => void;
   profile: UserProfile;
   roster: RosterMember[];
   syncingCloud: boolean;
@@ -175,6 +178,23 @@ export function ProfileModal({
             </button>
           </div>
         </div>
+
+        {dockSide && (
+          <fieldset>
+            <legend className="mb-2 text-sm font-bold">Меню на планшете</legend>
+            <div className="grid grid-cols-2 rounded-full border border-[#2B3940] bg-[#151D22] p-1">
+              {(['left', 'right'] as const).map(side => (
+                <button key={side} type="button" aria-pressed={side === dockSide}
+                  onClick={() => onDockSideChange(side)}
+                  className={side === dockSide
+                    ? 'min-h-11 rounded-full bg-[#0BFF11]/15 text-[#0BFF11] font-bold text-sm'
+                    : 'min-h-11 rounded-full text-[#B5C2C8] font-bold text-sm'}>
+                  {side === 'left' ? 'Слева' : 'Справа'}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        )}
 
         <div className="flex items-center gap-3">
           {avatarPhoto ? (

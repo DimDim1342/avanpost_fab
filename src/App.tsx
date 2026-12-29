@@ -1024,6 +1024,9 @@ export function App() {
     { id: 'MATERIALS' as const, label: 'Материалы', icon: BookOpen, guide: 'nav-materials' },
   ];
 
+  const desktopSidebar = viewport.width >= 1200 && navigator.maxTouchPoints === 0;
+  const tabletDock = !viewport.isPhone && !desktopSidebar;
+  const dockSide = settings.tabletDockSide === 'left' ? 'left' : 'right';
   const badgeCount = unreadCount + syncQueue.length;
 
   return (
@@ -1124,88 +1127,13 @@ export function App() {
           )}
         </>
       ) : (
-        <div className={`min-h-dvh flex ${viewport.isPhone ? 'flex-col [--dock-gap:calc(86px+env(safe-area-inset-bottom))]' : 'flex-row'}`}>
-          {/* TABLET PORTRAIT: Compact Navigation Rail (w-20, 640–959px) */}
-          {viewport.isTabletPortrait && (
-            <aside className="w-20 shrink-0 sticky top-0 h-dvh border-r border-[#232F36] bg-[#0E1417] flex flex-col items-center justify-between py-3 px-1.5 z-30">
-              <button
-                type="button"
-                onClick={() => setActiveTab('HOME')}
-                className="flex flex-col items-center gap-1"
-                title="АВАНПОСТ"
-              >
-                <img
-                  src="/assets/img_avanpost_logo.png"
-                  alt="Аванпост"
-                  className="w-10 h-10 rounded-xl object-contain bg-[#070B0D] p-1 border border-[#232F36]"
-                />
-                <span className="text-[9px] font-extrabold tracking-wider text-[#0BFF11]">
-                  АВАНПОСТ
-                </span>
-              </button>
-
-              <nav className="w-full space-y-1.5">
-                {navItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-guide={item.guide}
-                      onClick={() => setActiveTab(item.id)}
-                      className={`w-full py-2.5 px-1 rounded-xl flex flex-col items-center justify-center gap-1 transition ${
-                        active
-                          ? 'bg-[#0BFF11]/12 text-[#0BFF11] border border-[#0BFF11]/40'
-                          : 'text-[#A7B5BC] hover:text-white border border-transparent'
-                      }`}
-                    >
-                      <Icon className="w-5 h-5" />
-                      <span className="text-[10px] font-bold leading-none truncate max-w-full">
-                        {item.label}
-                      </span>
-                    </button>
-                  );
-                })}
-              </nav>
-
-              <div className="flex flex-col items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowNotifModal(true)}
-                  className="relative w-11 h-11 flex items-center justify-center rounded-xl border border-[#232F36] bg-[#151D22] text-white"
-                  aria-label="Уведомления"
-                >
-                  <Bell className="w-4 h-4" />
-                  {badgeCount > 0 && (
-                    <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-[#FF009D] text-[10px] font-extrabold text-white flex items-center justify-center">
-                      {badgeCount}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  data-guide="header-profile"
-                  onClick={() => setShowProfileModal(true)}
-                  className="w-11 h-11 rounded-xl border border-[#232F36] bg-[#151D22] overflow-hidden flex items-center justify-center text-base"
-                  aria-label="Мой профиль"
-                >
-                  {profile.avatarPhotoDataUrl ? (
-                    <img
-                      src={profile.avatarPhotoDataUrl}
-                      alt={profile.nickname}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <span>{profile.avatarEmoji || '⚡'}</span>
-                  )}
-                </button>
-              </div>
-            </aside>
-          )}
-
-          {/* TABLET LANDSCAPE / DESKTOP: Expanded Navigation Sidebar (w-[228px], >=960px) */}
-          {viewport.isWide && (
+        <div
+          data-side={tabletDock ? dockSide : undefined}
+          className={viewport.isPhone
+            ? 'min-h-dvh flex flex-col [--dock-gap:calc(86px+env(safe-area-inset-bottom))]'
+            : tabletDock ? 'tablet-shell min-h-dvh flex' : 'min-h-dvh flex'}
+        >
+          {desktopSidebar && (
             <aside className="w-[228px] shrink-0 sticky top-0 h-dvh border-r border-[#232F36] bg-[#0E1417] flex flex-col justify-between p-3 z-30">
               <div className="space-y-4">
                 <button
@@ -1310,9 +1238,9 @@ export function App() {
             </aside>
           )}
 
-          {/* Right Column: Top Header (Phone only) + Banners + Main Content */}
+          {/* Шапка, уведомления и рабочая область */}
           <div className="flex-1 min-w-0 flex flex-col min-h-dvh">
-            {viewport.isPhone && (
+            {!desktopSidebar && (
               <header className="sticky top-0 z-30 border-b border-[#232F36] bg-[#0E1417]/95 backdrop-blur px-3 py-2.5 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <img
@@ -1329,6 +1257,12 @@ export function App() {
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
+                  {tabletDock && (
+                    <button type="button" className="action-alt !min-h-10 !w-auto !rounded-full"
+                      onClick={() => setWizardRequest({ mode: 'POST_COLLAGE', template: null })}>
+                      <Plus size={17} className="text-[#0BFF11]" /> Новый коллаж
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowNotifModal(true)}
@@ -1934,14 +1868,15 @@ export function App() {
             </main>
 
             {/* Bottom 4-tab Navigation (Phone only — Tablets use Navigation Rail / Sidebar) */}
-            {viewport.isPhone && (
+            {!desktopSidebar && (
               <nav className="mobile-dock" aria-label="Основное меню">
                 <div className="mobile-dock-track" style={{ '--dock-offset': navItems.findIndex(item => item.id === activeTab) * 100 + '%' } as React.CSSProperties}>
                   {navItems.map(({ id, icon: Icon, label, guide }) => (
                     <button key={id} type="button" data-guide={guide}
                       aria-label={label} title={label} aria-current={activeTab === id ? 'page' : undefined}
                       onClick={() => setActiveTab(id)}>
-                      <Icon size={25} strokeWidth={2} aria-hidden="true" />
+                      <Icon size={22} strokeWidth={2} aria-hidden="true" />
+                      <span>{label}</span>
                     </button>
                   ))}
                 </div>
@@ -1970,6 +1905,8 @@ export function App() {
 
       {showProfileModal && (
         <ProfileModal
+          dockSide={tabletDock ? dockSide : undefined}
+          onDockSideChange={tabletDockSide => setSettings(prev => ({ ...prev, tabletDockSide }))}
           profile={profile}
           roster={roster}
           syncingCloud={syncingCloud}

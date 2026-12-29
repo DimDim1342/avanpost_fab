@@ -16,7 +16,7 @@ function classifyWidth(width: number, height: number): ViewportMetrics {
   const safeW = width || 390;
   const safeH = height || 844;
   const mode: ViewportMode =
-    safeW >= 960 ? 'tabletLandscape' : safeW >= 640 ? 'tabletPortrait' : 'phone';
+    safeW >= 960 ? 'tabletLandscape' : safeW >= 600 ? 'tabletPortrait' : 'phone';
   return {
     width: safeW,
     height: safeH,
