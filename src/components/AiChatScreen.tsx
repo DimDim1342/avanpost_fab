@@ -315,12 +315,24 @@ export function AiChatScreen({
       clearTimeout(timeout);
       const json = await resp.json();
       if (!resp.ok || !(json.postText || json.text)?.trim() || isOldFailure({role:'assistant', postText: json.postText || json.text || ''})) {
-        const errMsg = resp.status === 429 ? 'Слишком много запросов. Попробуй чуть позже.'
-          : resp.status === 401 ? 'Войди в профиль заново.'
-          : 'Нет ответа от помощника. Проверь API-ключ или открой ChatGPT.';
-        if (resp.status === 503) refreshProviderHealth();
+        let errMsg = '';
+        let status = 500;
+        if (resp.status === 429) {
+          errMsg = 'Слишком много запросов. Попробуй чуть позже.';
+        } else if (resp.status === 401) {
+          errMsg = 'Войди в профиль заново.';
+        } else if (resp.status === 503) {
+          refreshProviderHealth();
+          errMsg = 'Сервис ИИ временно недоступен. Попробуй позже.';
+        } else if (json.error) {
+          errMsg = json.error;
+          status = resp.status;
+        } else {
+          errMsg = 'Нет ответа от помощника. Проверь API-ключ или открой ChatGPT.';
+        }
         setFailedRequest({ text: cleanPrompt, img: imgData, reason: errMsg });
-        if (clearDrafts && prevPromptInput) setPromptInput(prevPromptInput);
+        if (resp.status === 503) refreshProviderHealth();
+        setPromptInput(prevPromptInput);
         onShowToast(errMsg);
         return;
       }

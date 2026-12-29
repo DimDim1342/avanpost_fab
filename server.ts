@@ -15,6 +15,11 @@ const __dirname = path.dirname(__filename);
 const ALLOWED_MODELS = new Set(['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
 type AiProviderId = 'auto' | 'gemini' | 'groq' | 'openrouter' | 'mistral';
 
+interface ProviderError extends Error {
+  status?: number;
+  type?: string;
+}
+
 interface UserApiKeys {
   gemini?: string;
   groq?: string;
@@ -151,15 +156,22 @@ async function callOpenAiCompatibleProvider(params: {
 
   const json = (await resp.json().catch(() => ({}))) as {
     choices?: Array<{ message?: { content?: string } }>;
-    error?: { message?: string } | string;
+    error?: { message?: string; type?: string; code?: string | number } | string;
   };
 
   if (!resp.ok) {
-    const errMsg =
+    const rawErrMsg =
       typeof json?.error === 'string'
         ? json.error
         : json?.error?.message || `HTTP ${resp.status}`;
-    throw new Error(errMsg);
+    const err: ProviderError = new Error(rawErrMsg);
+    err.status = resp.status;
+    err.type =
+      (typeof json?.error === 'object' && json.error !== null
+        ? (json.error.type ?? String(json.error.code))
+        : undefined) ??
+      String(resp.status);
+    throw err;
   }
 
   return (json.choices?.[0]?.message?.content ?? '').trim();
@@ -719,8 +731,8 @@ async function startServer() {
             rawText = (response.text ?? '').trim();
           } else if (activeProvider === 'groq') {
             usedModel = hasImage
-              ? 'meta-llama/llama-4-scout-17b-16e-instruct'
-              : 'llama-3.3-70b-versatile';
+              ? 'qwen/qwen3.8-27b'
+              : 'openai/gpt-oss-120b';
             rawText = await callOpenAiCompatibleProvider({
               endpoint: 'https://api.groq.com/openai/v1/chat/completions',
               apiKey,
@@ -732,8 +744,8 @@ async function startServer() {
             });
           } else if (activeProvider === 'openrouter') {
             usedModel = hasImage
-              ? 'google/gemma-3-27b-it:free'
-              : 'meta-llama/llama-3.3-70b-instruct:free';
+              ? 'google/gemma-4-31b-it:free'
+              : 'openrouter/free';
             rawText = await callOpenAiCompatibleProvider({
               endpoint: 'https://openrouter.ai/api/v1/chat/completions',
               apiKey,
@@ -748,7 +760,7 @@ async function startServer() {
               },
             });
           } else if (activeProvider === 'mistral') {
-            usedModel = hasImage ? 'pixtral-12b-2409' : 'mistral-small-latest';
+            usedModel = 'mistral-small-latest';
             rawText = await callOpenAiCompatibleProvider({
               endpoint: 'https://api.mistral.ai/v1/chat/completions',
               apiKey,
@@ -769,11 +781,46 @@ async function startServer() {
             provider: activeProvider,
           });
         } catch (providerErr: unknown) {
+          const pe = providerErr as ProviderError;
+          const status = pe?.status;
+          let type: string | undefined = pe?.type;
+
+          // Gemini SDK throws ApiError whose message is the raw JSON error body
+          if (activeProvider === 'gemini' && !type) {
+            try {
+              const parsed = JSON.parse(pe?.message ?? '{}') as {
+                error?: { status?: string };
+              };
+              if (parsed?.error?.status) type = parsed.error.status;
+            } catch {
+              /* not JSON */
+            }
+          }
+
+          const statusMap: Record<number, string> = {
+            400: 'BAD_REQUEST',
+            401: 'API_KEY_INVALID',
+            402: 'PAYMENT_REQUIRED',
+            403: 'PERMISSION_DENIED',
+            404: 'NOT_FOUND',
+            408: 'TIMEOUT',
+            413: 'TOO_LARGE',
+            429: 'RESOURCE_EXHAUSTED',
+            500: 'INTERNAL',
+            502: 'BAD_GATEWAY',
+            503: 'UNAVAILABLE',
+          };
+          const label =
+            type && statusMap[status ?? 0] === type
+              ? type
+              : statusMap[status ?? 0] ??
+                type ??
+                'UNKNOWN';
+
           const errMsg = providerErr instanceof Error ? providerErr.message : String(providerErr);
-          // Do not leak secret keys in error logs or output
           const sanitizedErr = sanitizeErrorMessage(errMsg, cleanUserKeys);
-          errors.push(`${activeProvider}: ${sanitizedErr}`);
-          console.error(`AI provider ${activeProvider} error`);
+          errors.push(`${activeProvider}: ${label}${status ? ` (${status})` : ''} — ${sanitizedErr}`);
+          console.error(`AI provider ${activeProvider} error: ${label} (${status})`);
         }
       }
 
