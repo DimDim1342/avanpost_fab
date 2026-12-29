@@ -1124,7 +1124,7 @@ export function App() {
           )}
         </>
       ) : (
-        <div className={`min-h-dvh flex ${viewport.isPhone ? 'flex-col' : 'flex-row'}`}>
+        <div className={`min-h-dvh flex ${viewport.isPhone ? 'flex-col [--dock-gap:calc(86px+env(safe-area-inset-bottom))]' : 'flex-row'}`}>
           {/* TABLET PORTRAIT: Compact Navigation Rail (w-20, 640–959px) */}
           {viewport.isTabletPortrait && (
             <aside className="w-20 shrink-0 sticky top-0 h-dvh border-r border-[#232F36] bg-[#0E1417] flex flex-col items-center justify-between py-3 px-1.5 z-30">
@@ -1426,7 +1426,7 @@ export function App() {
             {/* Main Content */}
             <main
               className={`flex-1 ${
-                viewport.isPhone ? 'pb-[calc(5.5rem+env(safe-area-inset-bottom))]' : 'pb-6'
+                viewport.isPhone ? 'pb-[calc(6.25rem+env(safe-area-inset-bottom))]' : 'pb-6'
               }`}
             >
         {activeTab === 'HOME' && (
@@ -1935,27 +1935,15 @@ export function App() {
 
             {/* Bottom 4-tab Navigation (Phone only — Tablets use Navigation Rail / Sidebar) */}
             {viewport.isPhone && (
-              <nav className="fixed bottom-0 inset-x-0 z-30 border-t border-[#232F36] bg-[#0E1417]/95 backdrop-blur pb-[env(safe-area-inset-bottom)]">
-                <div className="grid grid-cols-4 h-16">
-                  {navItems.map((item) => {
-                    const Icon = item.icon;
-                    const active = activeTab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        data-guide={item.guide}
-                        onClick={() => setActiveTab(item.id)}
-                        aria-current={active ? "page" : undefined}
-                        className={`flex flex-col items-center justify-center gap-1 transition ${
-                          active ? 'text-[#0BFF11]' : 'text-[#A7B5BC] hover:text-white'
-                        }`}
-                      >
-                        <Icon className="w-5 h-5" />
-                        <span className="text-[11px] font-bold leading-none">{item.label}</span>
-                      </button>
-                    );
-                  })}
+              <nav className="mobile-dock" aria-label="Основное меню">
+                <div className="mobile-dock-track" style={{ '--dock-offset': navItems.findIndex(item => item.id === activeTab) * 100 + '%' } as React.CSSProperties}>
+                  {navItems.map(({ id, icon: Icon, label, guide }) => (
+                    <button key={id} type="button" data-guide={guide}
+                      aria-label={label} title={label} aria-current={activeTab === id ? 'page' : undefined}
+                      onClick={() => setActiveTab(id)}>
+                      <Icon size={25} strokeWidth={2} aria-hidden="true" />
+                    </button>
+                  ))}
                 </div>
               </nav>
             )}
@@ -2135,7 +2123,7 @@ export function App() {
       {toastMsg && !editorState && (
         <div
           className={`fixed left-1/2 -translate-x-1/2 z-50 rounded-xl border border-[#0BFF11] bg-[#0E1417] px-4 py-2 text-xs font-bold text-white shadow-2xl whitespace-nowrap max-w-[90vw] truncate ${
-            viewport.isPhone ? 'bottom-20' : 'bottom-5'
+            viewport.isPhone ? 'bottom-[calc(90px+env(safe-area-inset-bottom))]' : 'bottom-5'
           }`}
         >
           {toastMsg}

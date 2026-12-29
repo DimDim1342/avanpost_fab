@@ -847,7 +847,7 @@ export function AiChatScreen({
           </div>
 
           {canGenerate && (
-          <div className="sticky bottom-[60px] border-t border-[#232F36] bg-[#0E1417] p-2.5 space-y-2">
+          <div className="sticky bottom-[var(--dock-gap,0px)] border-t border-[#232F36] bg-[#0E1417] p-2.5 space-y-2">
             {effectiveImage && (
               <div className="flex items-center justify-between rounded-xl border border-[#232F36] bg-[#151D22] p-2">
                 <div className="flex items-center gap-2">
