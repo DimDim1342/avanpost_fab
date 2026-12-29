@@ -222,7 +222,7 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=(self)');
+    res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(self), camera=(self)');
 
     const production = process.env.NODE_ENV === 'production';
     if (production) {

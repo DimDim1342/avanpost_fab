@@ -1,3 +1,4 @@
+import { VoiceInput } from './VoiceInput';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -593,9 +594,10 @@ export function AiChatScreen({
                     sendToAi(promptInput, effectiveImage, true);
                   }
                 }}
-                placeholder="Задать свой вопрос или вставить черновик..."
-                className="flex-1 min-h-[44px] rounded-xl border border-[#232F36] bg-[#151D22] px-3 text-xs text-white outline-none focus:border-[#0BFF11]"
+                placeholder="Твой вопрос…"
+                className="flex-1 min-w-0 min-h-[44px] rounded-xl border border-[#232F36] bg-[#151D22] px-3 text-xs text-white outline-none focus:border-[#0BFF11]"
               />
+              <VoiceInput notify={onShowToast} onText={text => setPromptInput(prev => [prev.trimEnd(), text].filter(Boolean).join(" "))}/>
               <button
                 type="button"
                 disabled={sending || (!promptInput.trim() && !effectiveImage)}
@@ -615,10 +617,13 @@ export function AiChatScreen({
         <div className="flex-1 px-3.5 py-3.5 space-y-3">
           <div className="rounded-2xl border border-[#232F36] bg-[#0E1417] p-4 space-y-3.5">
             <div>
-              <label className="block text-xs font-bold text-[#A7B5BC] mb-1">Что произошло? *</label>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="post-event" className="text-sm font-bold">Что произошло? *</label>
+                <VoiceInput notify={onShowToast} onText={text => setWhatHappened(prev => [prev.trimEnd(), text].filter(Boolean).join(' '))}/>
+              </div>
               <textarea
                 rows={2}
-                value={whatHappened}
+                id="post-event" value={whatHappened}
                 onChange={(e) => setWhatHappened(e.target.value)}
                 placeholder="Например: Провели открытую спевку с кандидатами в ПГУАС"
                 className="w-full rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2.5 text-sm text-white outline-none focus:border-[#0BFF11]"
@@ -894,10 +899,11 @@ export function AiChatScreen({
                 rows={1}
                 value={promptInput}
                 onChange={(e) => setPromptInput(e.target.value)}
-                placeholder="Уточните детали или попросите правки..."
-                className="flex-1 min-h-[44px] max-h-24 rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2.5 text-sm text-white outline-none focus:border-[#0BFF11] resize-none"
+                placeholder="Уточни детали…"
+                className="flex-1 min-w-0 min-h-[44px] max-h-24 rounded-xl border border-[#232F36] bg-[#151D22] px-3 py-2.5 text-sm text-white outline-none focus:border-[#0BFF11] resize-none"
               />
 
+              <VoiceInput notify={onShowToast} onText={text => setPromptInput(prev => [prev.trimEnd(), text].filter(Boolean).join(" "))}/>
               <button
                 type="button"
                 disabled={sending || (!promptInput.trim() && !effectiveImage)}

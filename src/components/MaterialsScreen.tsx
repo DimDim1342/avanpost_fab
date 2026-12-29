@@ -1,6 +1,7 @@
+import { VoiceInput } from './VoiceInput';
 import React, { useMemo, useState } from 'react';
 import {
-  ArrowLeft, ChevronRight, Folder,
+  ArrowLeft, ChevronRight, Folder, Search,
   BarChart2,
   BookOpen,
   Calendar,
@@ -123,6 +124,14 @@ export function MaterialsScreen({
   ] as const;
   const currentFolder = guideFolders.find(f => f.id === guidesSection);
   const inTopic = guidesSection === 'LESSONS' && lessonCatFilter !== 'ALL';
+
+  const [query, setQuery] = useState('');
+  const normalize = (value: string) => value.toLowerCase().replaceAll('ё', 'е');
+  const term = currentFolder ? '' : normalize(query.trim().replace(/[.!?]+$/, ''));
+  const matches = (value: string) => normalize(value).includes(term);
+  const videos = videoGuides.filter(v => matches([v.title, v.subtitle, ...v.chapters.map(c => c.title)].join(' ')));
+  const memos = guides.filter(g => matches([g.title, g.body, g.category].join(' ')));
+  const lessons = LESSONS_CATALOG.filter(l => matches([l.title, l.subtitle, LESSON_CATEGORY_LABELS[l.category]].join(' ')));
 
   // Text Memo / Guide modal
   const [showGuideModal, setShowGuideModal] = useState(false);
@@ -348,7 +357,7 @@ export function MaterialsScreen({
               key={tab.id}
               type="button"
               aria-pressed={subTab === tab.id}
-              onClick={() => {setGuidesSection('ALL'); setLessonCatFilter('ALL'); onChangeSubTab(tab.id);}}
+              onClick={() => {setQuery(''); setGuidesSection('ALL'); setLessonCatFilter('ALL'); onChangeSubTab(tab.id);}}
               className={`min-h-[40px] rounded-xl py-2 text-xs font-bold transition ${
                 subTab === tab.id
                   ? 'bg-[#0BFF11] text-[#070B0D]'
@@ -390,7 +399,16 @@ export function MaterialsScreen({
             }}><ArrowLeft size={18}/></button>}
             <h2 className="screen-title">{inTopic ? LESSON_CATEGORY_LABELS[lessonCatFilter as LessonCatalogItem['category']] : currentFolder?.title || 'Гайды'}</h2>
           </div>
-          {!currentFolder && <div className="menu-group">
+          {!currentFolder && (
+            <div className="flex items-center gap-2 pl-4 pr-1 py-1 bg-[#151D22] border border-[#2B3940] rounded-full focus-within:border-[#01A824]">
+              <Search size={19} className="text-[#A7B5BC]"/>
+              <input className="min-w-0 flex-1 outline-none text-base" aria-label="Поиск по гайдам" placeholder="Поиск по гайдам" value={query} onChange={e => setQuery(e.target.value)}/>
+              {query && <button className="grid place-items-center size-10" aria-label="Очистить поиск" onClick={() => setQuery('')}><X size={17}/></button>}
+              <VoiceInput notify={onShowToast} onText={setQuery}/>
+            </div>
+          )}
+          {term && !videos.length && !lessons.length && !memos.length && <p role="status">Ничего не найдено. Попробуй другое слово.</p>}
+          {!currentFolder && !term && <div className="menu-group">
             {guideFolders.map(({id, title, hint, count, Icon}) => (
               <button key={id} className="menu-row" onClick={() => setGuidesSection(id)}>
                 <span className="menu-icon"><Icon size={21}/></span>
@@ -399,11 +417,12 @@ export function MaterialsScreen({
               </button>
             ))}
           </div>}
-          {guidesSection === 'VIDEO' && (
+          {(guidesSection === 'VIDEO' || (term && videos.length > 0)) && (
             <section className="space-y-3">
+              {term && <h3 className="font-bold">Видеогайды</h3>}
               <div className="flex items-center justify-between gap-2">
                 {videoGuides.length === 0 && <p className="text-sm text-[#A7B5BC]">Здесь пока нет видео.</p>}
-                {isPrivileged && (
+                {!term && isPrivileged && (
                   <button
                     type="button"
                     onClick={openAddVideoModal}
@@ -416,7 +435,7 @@ export function MaterialsScreen({
               </div>
 
               <div className="menu-group">
-                {videoGuides.map(vg => (
+                {videos.map(vg => (
                   <div key={vg.id} className="flex items-center gap-1">
                     <button className="menu-row min-w-0 flex-1" onClick={() => onOpenVideoGuide(vg)}>
                       <span className="menu-icon"><Play size={18}/></span>
@@ -454,9 +473,10 @@ export function MaterialsScreen({
           )}
 
           {/* SECTION 2: INTERACTIVE LESSONS CATALOG */}
-          {guidesSection === 'LESSONS' && (
+          {(guidesSection === 'LESSONS' || (term && lessons.length > 0)) && (
             <section className="space-y-3">
-              {!inTopic && <>
+              {term && <h3 className="font-bold">Уроки и истории</h3>}
+              {!inTopic && !term && <>
                 <p className="text-sm text-[#A7B5BC]">Пройдено {LESSONS_CATALOG.filter(l => completedLessonIds.includes(l.id)).length} из {LESSONS_CATALOG.length}</p>
                 <div className="menu-group">
                   {Object.entries(LESSON_CATEGORY_LABELS).map(([id, title]) => {
@@ -472,7 +492,7 @@ export function MaterialsScreen({
                 </div>
               </>}
               <div className="space-y-2">
-                {inTopic && filteredLessons.map(lesson => (
+                {(inTopic || term) && (term ? lessons : filteredLessons).map(lesson => (
                   <details key={lesson.id} className="menu-group">
                     <summary className="menu-row">
                       <span className="flex-1">{lesson.title}<small>{lesson.subtitle}</small></span>
@@ -506,8 +526,9 @@ export function MaterialsScreen({
           )}
 
           {/* SECTION 3: SQUAD TEXT MEMOS & GUIDELINES */}
-          {guidesSection === 'MEMOS' && (
+          {(guidesSection === 'MEMOS' || (term && memos.length > 0)) && (
             <section className="space-y-3">
+              {term && <h3 className="font-bold">Памятки</h3>}
               <div className="flex items-center justify-between gap-2">
                 {guides.length === 0 && <p className="text-sm text-[#A7B5BC]">Здесь пока нет памяток.</p>}
                 {isPrivileged && (
@@ -523,7 +544,7 @@ export function MaterialsScreen({
               </div>
 
               <div className="space-y-2">
-                {guides.map((g) => {
+                {memos.map((g) => {
                   const isRead = g.readByNicknames.includes(profile.nickname);
                   const isLiked = g.likedByNicknames.includes(profile.nickname);
                   return (
