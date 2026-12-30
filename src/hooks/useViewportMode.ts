@@ -58,8 +58,8 @@ function classifyWidth(width: number, height: number): ViewportMetrics {
 }
 
 /**
- * Measures the actual mounted container (so cover/phone/tablet frames adapt
- * just like real Motorola Razr cover displays, phones, portrait iPads, and landscape tablets).
+ * Measures the actual mounted container (so phone/tablet frames inside AI Studio
+ * preview adapt just like real phones, portrait iPads, and landscape tablets).
  */
 export function useViewportMode(containerRef: React.RefObject<HTMLElement | null>): ViewportMetrics {
   const [metrics, setMetrics] = useState<ViewportMetrics>(() => {

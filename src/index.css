@@ -338,15 +338,3 @@
 .cover-auth-shell[data-cam-corner="top-left"] {
   padding-top: max(133px, env(safe-area-inset-top, 0px));
 }
-
-.cover-aod {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
-  background: #000000;
-  color: #ffffff;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding: 20px;
-}

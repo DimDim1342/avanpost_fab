@@ -339,11 +339,12 @@ export interface PushCategoryPreferences {
   officialTemplates: boolean;
 }
 
+export type CoverCameraCorner = 'bottom-right' | 'top-left' | 'none';
+
 export interface AppSettings {
   tabletDockSide?: 'left' | 'right';
   coverDockSide?: 'left' | 'right';
-  coverCameraCorner?: 'bottom-right' | 'top-left' | 'none';
-  coverAodEnabled?: boolean;
+  coverCameraCorner?: CoverCameraCorner;
   isLiteMode: boolean;
   isLiteModeExplicit?: boolean;
   alwaysShowAllTools?: boolean;

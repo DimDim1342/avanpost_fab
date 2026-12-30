@@ -38,6 +38,7 @@ import {
 import {
   PushCategoryPreferences,
   AppSettings,
+  CoverCameraCorner,
   RosterMember,
   SquadAnnouncement,
   SyncQueueItem,
@@ -49,9 +50,6 @@ export function ProfileModal({
   coverMode,
   coverCameraCorner,
   onCoverCameraCornerChange,
-  coverAodEnabled,
-  onCoverAodEnabledChange,
-  onOpenCoverAod,
   profile,
   roster,
   syncingCloud,
@@ -65,11 +63,8 @@ export function ProfileModal({
   dockSide?: 'left' | 'right';
   onDockSideChange: (side: 'left' | 'right') => void;
   coverMode?: boolean;
-  coverCameraCorner?: 'bottom-right' | 'top-left' | 'none';
-  onCoverCameraCornerChange?: (corner: 'bottom-right' | 'top-left' | 'none') => void;
-  coverAodEnabled?: boolean;
-  onCoverAodEnabledChange?: (next: boolean) => void;
-  onOpenCoverAod?: () => void;
+  coverCameraCorner?: CoverCameraCorner;
+  onCoverCameraCornerChange?: (corner: CoverCameraCorner) => void;
   profile: UserProfile;
   roster: RosterMember[];
   syncingCloud: boolean;
@@ -211,58 +206,30 @@ export function ProfileModal({
         )}
 
         {coverMode && onCoverCameraCornerChange && (
-          <div className="space-y-3 rounded-2xl border border-[#232F36] bg-[#151D22] p-3">
-            <fieldset>
-              <legend className="mb-2 text-xs font-bold text-white">Камеры внешнего экрана</legend>
-              <div className="grid grid-cols-3 gap-1 rounded-xl border border-[#2B3940] bg-[#0E1417] p-1">
-                {([
-                  ['bottom-right', 'Справа снизу'],
-                  ['top-left', 'Слева сверху'],
-                  ['none', 'Без выреза'],
-                ] as const).map(([val, label]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    aria-pressed={coverCameraCorner === val}
-                    onClick={() => onCoverCameraCornerChange(val)}
-                    className={
-                      coverCameraCorner === val
-                        ? 'min-h-10 rounded-lg bg-[#0BFF11]/15 px-1 text-[11px] font-bold text-[#0BFF11]'
-                        : 'min-h-10 rounded-lg px-1 text-[11px] font-bold text-[#B5C2C8]'
-                    }
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-
-            {onCoverAodEnabledChange && (
-              <div className="flex items-center justify-between gap-2">
-                <label className="flex items-center gap-2 text-xs font-bold text-white cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(coverAodEnabled)}
-                    onChange={(e) => onCoverAodEnabledChange(e.target.checked)}
-                    className="h-4 w-4 accent-[#0BFF11]"
-                  />
-                  <span>Авто Always-on-Display (60 сек)</span>
-                </label>
-                {onOpenCoverAod && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenCoverAod();
-                    }}
-                    className="shrink-0 rounded-lg border border-[#0BFF11]/45 bg-[#0BFF11]/12 px-2.5 py-1.5 text-[11px] font-bold text-[#0BFF11]"
-                  >
-                    Открыть AoD
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+          <fieldset className="rounded-2xl border border-[#232F36] bg-[#151D22] p-3">
+            <legend className="mb-2 text-xs font-bold text-white">Камеры внешнего экрана</legend>
+            <div className="grid grid-cols-3 gap-1 rounded-xl border border-[#2B3940] bg-[#0E1417] p-1">
+              {([
+                ['bottom-right', 'Справа снизу'],
+                ['top-left', 'Слева сверху'],
+                ['none', 'Без выреза'],
+              ] as const).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  aria-pressed={coverCameraCorner === val}
+                  onClick={() => onCoverCameraCornerChange(val)}
+                  className={
+                    coverCameraCorner === val
+                      ? 'min-h-10 rounded-lg bg-[#0BFF11]/15 px-1 text-[11px] font-bold text-[#0BFF11]'
+                      : 'min-h-10 rounded-lg px-1 text-[11px] font-bold text-[#B5C2C8]'
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </fieldset>
         )}
 
         <div className="flex items-center gap-3">

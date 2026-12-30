@@ -40,7 +40,6 @@ import {
   useSWUpdate,
 } from './hooks/usePWA';
 import { useViewportMode } from './hooks/useViewportMode';
-import { CoverAoDOverlay, type CoverCameraCorner } from './components/CoverAoDOverlay';
 import { createInitialEditorState } from './lib/canvasEditor';
 import {
   buildSystemAndDeadlineAlerts,
@@ -73,6 +72,7 @@ import {
   AppSettings,
   BottomTabId,
   CollageTemplate,
+  CoverCameraCorner,
   CreateSubViewId,
   EditorState,
   IdeaItem,
@@ -211,7 +211,6 @@ export function App() {
   // Modals & UI feedback
   const [syncingCloud, setSyncingCloud] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
-  const [coverAodOpen, setCoverAodOpen] = useState(false);
   const [showNotifModal, setShowNotifModal] = useState(false);
   const [showAccessModal, setShowAccessModal] = useState(false);
 
@@ -1044,26 +1043,6 @@ export function App() {
     : settings.tabletDockSide === 'left'
       ? 'left'
       : 'right';
-  const nextCoverTask = useMemo(() => {
-    const active = tasks.filter((t) => t.status !== 'Готово' && t.assigneeProfileId === profile.profileId);
-    return active[0] || tasks.find((t) => t.status === 'Свободна') || null;
-  }, [tasks, profile.profileId]);
-
-  useEffect(() => {
-    if (!coverDock || !settings.coverAodEnabled || coverAodOpen || !profile.unlocked || editorState) return;
-    let timer = window.setTimeout(() => setCoverAodOpen(true), 60_000);
-    const reset = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => setCoverAodOpen(true), 60_000);
-    };
-    window.addEventListener('pointerdown', reset, { passive: true });
-    window.addEventListener('keydown', reset, { passive: true });
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener('pointerdown', reset);
-      window.removeEventListener('keydown', reset);
-    };
-  }, [coverDock, settings.coverAodEnabled, coverAodOpen, profile.unlocked, editorState]);
   const badgeCount = unreadCount + syncQueue.length;
 
   return (
@@ -1962,11 +1941,6 @@ export function App() {
           onCoverCameraCornerChange={(corner) =>
             setSettings((prev) => ({ ...prev, coverCameraCorner: corner }))
           }
-          coverAodEnabled={settings.coverAodEnabled}
-          onCoverAodEnabledChange={(next) =>
-            setSettings((prev) => ({ ...prev, coverAodEnabled: next }))
-          }
-          onOpenCoverAod={() => setCoverAodOpen(true)}
           profile={profile}
           roster={roster}
           syncingCloud={syncingCloud}
@@ -2117,18 +2091,6 @@ export function App() {
         />
       )}
 
-      <CoverAoDOverlay
-        open={coverDock && coverAodOpen}
-        cameraCorner={coverCameraCorner}
-        nextTaskTitle={nextCoverTask?.title}
-        nextTaskDue={nextCoverTask?.dueDateLabel}
-        unreadCount={badgeCount}
-        onWake={() => setCoverAodOpen(false)}
-        onOpenTasks={() => {
-          setCoverAodOpen(false);
-          setActiveTab('TASKS');
-        }}
-      />
       {toastMsg && !editorState && (
         <div
           className={`fixed left-1/2 -translate-x-1/2 z-50 rounded-xl border border-[#0BFF11] bg-[#0E1417] px-4 py-2 text-xs font-bold text-white shadow-2xl whitespace-nowrap max-w-[90vw] truncate ${
