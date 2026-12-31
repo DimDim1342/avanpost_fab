@@ -72,7 +72,13 @@ export function useViewportMode(containerRef: React.RefObject<HTMLElement | null
     if (!el) return;
 
     const update = (w: number, h: number) => {
-      const next = classifyWidth(Math.round(w), Math.round(h));
+      // The app container uses min-h-dvh, so its height can exceed the visible
+      // viewport when the screen scrolls. Clamp to the real window height so
+      // cover-screen detection (Razr external display) still triggers.
+      const winH =
+        typeof window === 'undefined' || !window.innerHeight ? h : window.innerHeight;
+      const visibleH = Math.min(h, winH);
+      const next = classifyWidth(Math.round(w), Math.round(visibleH));
       setMetrics((prev) =>
         prev.mode === next.mode &&
         prev.isCoverFull === next.isCoverFull &&
@@ -86,10 +92,14 @@ export function useViewportMode(containerRef: React.RefObject<HTMLElement | null
     const rect = el.getBoundingClientRect();
     if (rect.width > 0) update(rect.width, rect.height);
 
+    const onWindowResize = () => {
+      const r = el.getBoundingClientRect();
+      update(r.width || window.innerWidth, r.height || window.innerHeight);
+    };
+    window.addEventListener('resize', onWindowResize);
+
     if (typeof ResizeObserver === 'undefined') {
-      const onResize = () => update(window.innerWidth, window.innerHeight);
-      window.addEventListener('resize', onResize);
-      return () => window.removeEventListener('resize', onResize);
+      return () => window.removeEventListener('resize', onWindowResize);
     }
 
     const ro = new ResizeObserver((entries) => {
@@ -98,7 +108,10 @@ export function useViewportMode(containerRef: React.RefObject<HTMLElement | null
       }
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      window.removeEventListener('resize', onWindowResize);
+      ro.disconnect();
+    };
   }, [containerRef]);
 
   return metrics;
