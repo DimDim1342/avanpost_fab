@@ -39,6 +39,7 @@ import {
   PushCategoryPreferences,
   AppSettings,
   CoverCameraCorner,
+  CoverScreenMode,
   RosterMember,
   SquadAnnouncement,
   SyncQueueItem,
@@ -50,6 +51,8 @@ export function ProfileModal({
   coverMode,
   coverCameraCorner,
   onCoverCameraCornerChange,
+  coverScreenMode,
+  onCoverScreenModeChange,
   profile,
   roster,
   syncingCloud,
@@ -65,6 +68,8 @@ export function ProfileModal({
   coverMode?: boolean;
   coverCameraCorner?: CoverCameraCorner;
   onCoverCameraCornerChange?: (corner: CoverCameraCorner) => void;
+  coverScreenMode?: CoverScreenMode;
+  onCoverScreenModeChange?: (mode: CoverScreenMode) => void;
   profile: UserProfile;
   roster: RosterMember[];
   syncingCloud: boolean;
@@ -229,6 +234,36 @@ export function ProfileModal({
                 </button>
               ))}
             </div>
+          </fieldset>
+        )}
+
+        {onCoverScreenModeChange && (
+          <fieldset className="rounded-2xl border border-[#232F36] bg-[#151D22] p-3">
+            <legend className="mb-2 text-xs font-bold text-white">Внешний экран раскладушки</legend>
+            <div className="grid grid-cols-3 gap-1 rounded-xl border border-[#2B3940] bg-[#0E1417] p-1">
+              {([
+                ['auto', 'Авто'],
+                ['force', 'Включить'],
+                ['off', 'Выключить'],
+              ] as const).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  aria-pressed={(coverScreenMode ?? 'auto') === val}
+                  onClick={() => onCoverScreenModeChange(val)}
+                  className={
+                    (coverScreenMode ?? 'auto') === val
+                      ? 'min-h-10 rounded-lg bg-[#0BFF11]/15 px-1 text-[11px] font-bold text-[#0BFF11]'
+                      : 'min-h-10 rounded-lg px-1 text-[11px] font-bold text-[#B5C2C8]'
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1 text-[10px] text-[#A7B5BC]">
+              «Включить» принудительно включает компактный интерфейс внешнего экрана, если телефон его не распознал сам.
+            </p>
           </fieldset>
         )}
 

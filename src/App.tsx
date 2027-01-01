@@ -139,6 +139,11 @@ function getTodayDateKey(): string {
 export function App() {
   const appContainerRef = useRef<HTMLDivElement | null>(null);
   const viewport = useViewportMode(appContainerRef);
+  // Отладка viewport-режима: включается только через ?vpdebug=1 в URL,
+  // в обычном UI бейдж не показывается.
+  const [vpDebug] = useState(
+    () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('vpdebug'),
+  );
 
   const isOnline = useOnlineStatus();
 
@@ -1026,11 +1031,17 @@ export function App() {
   ];
 
   const desktopSidebar = viewport.width >= 1200 && navigator.maxTouchPoints === 0;
-  const coverDock = viewport.isCoverScreen && !desktopSidebar;
+  // Ручной override режима внешнего экрана (Razr): авто-детекция по размерам
+  // может промахиваться, поэтому профиль может включать/выключать cover-режим.
+  const coverOverride =
+    settings.coverScreenMode === 'force' ? true
+      : settings.coverScreenMode === 'off' ? false
+      : undefined;
+  const coverDock = (coverOverride ?? viewport.isCoverScreen) && !desktopSidebar;
   const tabletDock = !viewport.isPhone && !coverDock && !desktopSidebar;
   const coverCameraCorner: CoverCameraCorner = settings.coverCameraCorner
     ? settings.coverCameraCorner
-    : viewport.isCoverFull
+    : coverOverride || viewport.isCoverFull
       ? 'bottom-right'
       : 'none';
   const coverDockSide: 'left' | 'right' = settings.coverDockSide
@@ -1047,6 +1058,13 @@ export function App() {
 
   return (
     <div ref={appContainerRef} className="@container min-h-dvh bg-[#070B0D] text-white">
+      {vpDebug && (
+        <div className="fixed top-1 right-1 z-[90] pointer-events-none rounded-md border border-[#232F36] bg-[#151D22] px-2 py-1 text-[10px] font-mono text-[#0BFF11]">
+          {typeof window !== 'undefined'
+            ? `${window.innerWidth}×${window.innerHeight} · ${viewport.mode}${coverDock ? ' · cover' : ''}`
+            : 'vpdebug'}
+        </div>
+      )}
       {!bootstrapped || sessionStatus === 'LOADING' ? (
         <div className="min-h-dvh bg-[#070B0D] flex items-center justify-center text-xs text-[#A7B5BC]">
           Загрузка Аванпоста...
@@ -1940,6 +1958,10 @@ export function App() {
           coverCameraCorner={coverCameraCorner}
           onCoverCameraCornerChange={(corner) =>
             setSettings((prev) => ({ ...prev, coverCameraCorner: corner }))
+          }
+          coverScreenMode={settings.coverScreenMode ?? 'auto'}
+          onCoverScreenModeChange={(mode) =>
+            setSettings((prev) => ({ ...prev, coverScreenMode: mode }))
           }
           profile={profile}
           roster={roster}
